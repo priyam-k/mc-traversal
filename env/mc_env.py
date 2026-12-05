@@ -90,7 +90,7 @@ EPS = 1e-6
 FORWARD_KEYS = (0.0, 1.0, -1.0)     # none, W, S
 STRAFE_KEYS = (0.0, 1.0, -1.0)      # none, A (left), D (right)
 DEFAULT_TURN_BINS = (-10.0, -3.0, -1.0, 0.0, 1.0, 3.0, 10.0)
-HEAD_SIZE = 22                      # observation values before the block grid
+HEAD_SIZE = 25                      # observation values before the block grid
 
 
 class MinecraftEnv(gym.Env):
@@ -104,7 +104,7 @@ class MinecraftEnv(gym.Env):
         max_steps=300,
         turn_bins=DEFAULT_TURN_BINS,
         view_radius=5,
-        view_down=1,
+        view_down=2,
         view_up=3,
         grid="full",
         grid_frame="world",
@@ -122,7 +122,8 @@ class MinecraftEnv(gym.Env):
         turn_bins     the turn speeds on offer, in degrees per tick; used for
                       both turning and looking up/down
         view_radius   how many blocks the block grid reaches horizontally
-        view_down     layers of the grid below the feet (1 = the block stood on)
+        view_down     layers of the grid below the feet (1 = the block stood on,
+                      2 also shows a landing one block lower)
         view_up       layers above the feet layer (3 covers the body, the
                       block above the head and one more)
         grid          "full": all around the player
@@ -207,6 +208,8 @@ class MinecraftEnv(gym.Env):
         self.jump_delay = 0
         self.dead = False
         self.goal = (0, 0, 0)           # block the task is about
+        self.waypoints = []             # points to pass in order, if the task sets any
+        self.waypoint_index = 0         # the one being headed for
         self.inventory = 0              # blocks available to place
         self.mine_target = None
         self.mine_progress = 0
@@ -498,6 +501,14 @@ class MinecraftEnv(gym.Env):
     def goal_center(self):
         return (self.goal[0] + 0.5, self.goal[1] + 0.5, self.goal[2] + 0.5)
 
+    def target(self, ahead=0):
+        """The point the player should head for now: the current waypoint, or
+        the one `ahead` places after it (past the end, the last one repeats).
+        A task with no waypoints has one target, the middle of the goal block."""
+        if not self.waypoints:
+            return self.goal_center()
+        return self.waypoints[min(self.waypoint_index + ahead, len(self.waypoints) - 1)]
+
     def horizontal_distance_to_goal(self):
         g = self.goal_center()
         return math.hypot(g[0] - self.pos[0], g[2] - self.pos[2])
@@ -522,16 +533,19 @@ class MinecraftEnv(gym.Env):
          5     sneaking (crouched)
          6-7   sin, cos of yaw
          8-9   sin, cos of pitch
-         10-12 goal relative to the eyes: forward, up, left
-         13    distance to goal
-         14    aim alignment with the goal (1 = looking straight at it)
-         15    crosshair is on the goal block
-         16    crosshair is on any solid block within reach
-         17    distance to the block under the crosshair (1 if none)
-         18    mining progress, 0 to 1
-         19    blocks left to place
-         20-21 position inside the current block, x and z
-         22+   block grid around the feet: 1 solid, -1 lava, 0 air.
+         10-12 target (current waypoint, or the goal) relative to the eyes:
+               forward, up, left
+         13    distance to the target
+         14-16 the target after that one, relative to the eyes: forward, up,
+               left (the same point again if there is none)
+         17    aim alignment with the goal block (1 = looking straight at it)
+         18    crosshair is on the goal block
+         19    crosshair is on any solid block within reach
+         20    distance to the block under the crosshair (1 if none)
+         21    mining progress, 0 to 1
+         22    blocks left to place
+         23-24 position inside the current block, x and z
+         25+   block grid around the feet: 1 solid, -1 lava, 0 air.
                Flattened in (a, y, b) order, y from view_down below the feet
                to view_up above. With grid_frame="world", a and b are the
                world's x and z. With grid_frame="agent", a counts blocks
@@ -542,8 +556,9 @@ class MinecraftEnv(gym.Env):
         fx, fz = -s, c          # forward
         lx, lz = c, s           # left
         vx, vy, vz = self.vel
-        e, g = self.eye(), self.goal_center()
+        e, g, n = self.eye(), self.target(), self.target(1)
         rx, ry, rz = g[0] - e[0], g[1] - e[1], g[2] - e[2]
+        nx, ny, nz = n[0] - e[0], n[1] - e[1], n[2] - e[2]
         hit = self.raycast()
         pitch = math.radians(self.pitch)
 
@@ -559,7 +574,10 @@ class MinecraftEnv(gym.Env):
             (rx * fx + rz * fz) / 8.0,
             ry / 8.0,
             (rx * lx + rz * lz) / 8.0,
-            self.eye_distance_to_goal() / 16.0,
+            math.dist(e, g) / 16.0,
+            (nx * fx + nz * fz) / 8.0,
+            ny / 8.0,
+            (nx * lx + nz * lz) / 8.0,
             self.aim_alignment(),
             1.0 if hit is not None and hit[0] == self.goal else 0.0,
             1.0 if hit is not None else 0.0,
@@ -610,6 +628,7 @@ class MinecraftEnv(gym.Env):
         for t in range(self.action_repeat):
             # A held right click places one block per decision, not one per tick
             self._tick(turn, look, forward, strafe, jump, sprint, sneak, attack, use and t == 0)
+            self.task.update(self)
             if self.dead or self.task.finished(self):
                 break
         self.steps += 1

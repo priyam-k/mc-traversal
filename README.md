@@ -23,7 +23,7 @@ parkour between them. A Fabric mod runs the policy in the real game.
 ```bash
 uv sync
 uv run python -m env.test_env
-uv run train.py --task climb --seed 0 --steps 3000000
-uv run eval.py --task climb --seed 0
-uv run -m pretty ppo_climb_seed0 --episodes 3
+uv run train.py --task chain --seed 0 --steps 1000000
+uv run eval.py --task chain --seed 0
+uv run -m pretty ppo_chain_seed0 --episodes 3
 ```

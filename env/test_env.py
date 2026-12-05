@@ -5,12 +5,13 @@ The speed and jump figures tested here are the ones given on minecraft.wiki
 (Player, Sprinting) and mcpk.wiki (Vertical Movement Formulas).
 """
 
+import math
 import time
 
 import numpy as np
 from gymnasium.utils.env_checker import check_env
 
-from .mc_env import AIR, DIAMOND, LAVA, STONE, MinecraftEnv
+from .mc_env import AIR, DIAMOND, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
 from .tasks import TASKS, Task
 
 
@@ -73,7 +74,7 @@ def test_api():
     assert env.action_space.nvec.tolist() == [3, 3, 2, 2, 2, 2, 2, 7, 7]
     full = MinecraftEnv(task="reach").observation_space.shape[0]
     front = MinecraftEnv(task="reach", grid="front", grid_frame="agent").observation_space.shape[0]
-    assert full == 22 + 11 * 5 * 11 and front == 22 + 7 * 5 * 11
+    assert full == HEAD_SIZE + 11 * 6 * 11 and front == HEAD_SIZE + 7 * 6 * 11
 
 
 def test_seeding():
@@ -408,7 +409,7 @@ def test_agent_frame_grid():
         env = make(pillars, grid_frame=frame)
         r = env.view_radius
         def cell(ahead, left):
-            grid = env._get_obs()[22:].reshape(env._grid_shape)
+            grid = env._get_obs()[HEAD_SIZE:].reshape(env._grid_shape)
             return grid[ahead + r, env.view_down, left + r]   # the layer at foot height
         if frame == "agent":
             assert cell(3, 0) == 1.0                          # stone ahead
@@ -509,6 +510,120 @@ def test_neo_lava():
             if terminated:
                 break
         assert terminated and info["dead"] and not info["is_success"] and reward < -4
+
+
+def chain_env(**task_kwargs):
+    return MinecraftEnv(task="chain", task_kwargs=task_kwargs, action_repeat=1, grid="front", grid_frame="agent")
+
+
+def put_on(env, pad, corner=False):
+    """Stand the player on a platform: its middle, or its first corner."""
+    x0, x1, z0, z1, y = pad
+    env.pos = [x0 + 0.5, y + 1.0, z0 + 0.5] if corner else [(x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2]
+    env.vel = [0.0, RESTING_VY, 0.0]
+    env.on_ground = True
+
+
+def test_chain_layout():
+    env = chain_env()
+    seen_sizes, seen_rises, seen_jumps = set(), set(), set()
+    for seed in range(300):
+        env.reset(seed=seed)
+        pads = env.task.pads
+        X, Y, Z = env.size
+        assert 3 <= len(pads) - 1 <= 6 and len(env.waypoints) == len(pads) - 1
+        seen_jumps.add(len(pads) - 1)
+        assert env.on_ground and env.task._standing_on(env, pads[0])
+        for k, (x0, x1, z0, z1, y) in enumerate(pads):
+            assert 1 <= x0 <= x1 <= X - 2 and 1 <= z0 <= z1 <= Z - 2 and 0 <= y <= Y - 2
+            assert np.all(env.blocks[x0:x1 + 1, y, z0:z1 + 1] == STONE)
+            size = (x1 - x0 + 1, z1 - z0 + 1)
+            if k in (0, len(pads) - 1):
+                assert size == (3, 3)
+            else:
+                assert size[0] in (1, 2) and size[1] in (1, 2)
+                seen_sizes.add(tuple(sorted(size)))
+        for a, b in zip(pads, pads[1:]):
+            rise = b[4] - a[4]
+            gap_x = max(b[0] - a[1], a[0] - b[1]) - 1        # air between them along x (negative: they overlap)
+            gap_z = max(b[2] - a[3], a[2] - b[3]) - 1
+            gap = max(gap_x, gap_z)
+            assert min(gap_x, gap_z) < 0, "consecutive platforms must line up"
+            assert rise in (-1, 0, 1) and 1 <= gap <= {1: 2, 0: 3, -1: 3}[rise], (seed, a, b)
+            seen_rises.add(rise)
+        for i, a in enumerate(pads):                         # no two platforms touch or sit over each other
+            for b in pads[i + 1:]:
+                assert b[0] > a[1] + 1 or a[0] > b[1] + 1 or b[2] > a[3] + 1 or a[2] > b[3] + 1, (seed, a, b)
+        gx, gy, gz = env.goal
+        assert env.get_block(gx, gy, gz) == DIAMOND and env.waypoints[-1] == (gx + 0.5, float(gy), gz + 0.5)
+    assert seen_sizes == {(1, 1), (1, 2), (2, 2)} and seen_rises == {-1, 0, 1} and seen_jumps == {3, 4, 5, 6}
+
+
+def test_chain_waypoints():
+    env = chain_env()
+    for seed in range(20):
+        obs, _ = env.reset(seed=seed)
+        pads, last = env.task.pads, len(env.task.pads) - 1
+        assert env.waypoint_index == 0
+
+        # The observation points at the current waypoint, then the next one
+        e, yaw = env.eye(), math.radians(env.yaw)
+        for slot, point in ((10, env.waypoints[0]), (14, env.waypoints[1])):
+            rel = [point[i] - e[i] for i in range(3)]
+            forward = -rel[0] * math.sin(yaw) + rel[2] * math.cos(yaw)
+            left = rel[0] * math.cos(yaw) + rel[2] * math.sin(yaw)
+            assert np.allclose(obs[slot:slot + 3], [forward / 8, rel[1] / 8, left / 8], atol=1e-5)
+
+        for k in range(1, last + 1):
+            put_on(env, pads[k], corner=(k == last))         # the diamond is in the middle of the last one
+            before = env.task.potential(env)
+            _, reward, terminated, _, info = env.step(act(env))
+            assert env.waypoint_index == k
+            if k < last:
+                # Landing on the waypoint itself: the distance left is the same
+                # before and after the target moves on, so nothing jumps
+                assert not terminated and abs(env.task.potential(env) - before) < 1e-6
+                assert env.target() == env.waypoints[k] and env.target(1) == env.waypoints[min(k + 1, last - 1)]
+            else:
+                assert terminated and info["is_success"] and reward > 9
+
+        # Landing off the middle can only shorten the route, never lengthen it
+        env.reset(seed=seed)
+        put_on(env, pads[1], corner=True)
+        before = env.task.potential(env)
+        env.step(act(env))
+        assert env.waypoint_index == 1 and env.task.potential(env) >= before - 1e-6
+
+        # Landing further along the chain skips the waypoints in between
+        env.reset(seed=seed)
+        put_on(env, pads[2])
+        env.step(act(env))
+        assert env.waypoint_index == 2
+
+        # Being in the air over a platform does not count
+        env.reset(seed=seed)
+        put_on(env, pads[1])
+        env.pos[1] += 0.5
+        env.on_ground = False
+        env._tick(0.0, 0.0, 0, 0, False, False, False, False, False)
+        env.task.update(env)
+        assert env.waypoint_index == 0
+
+
+def test_chain_skip():
+    env = chain_env(skip=0.5, jumps=6)
+    fewer = 0
+    for seed in range(100):
+        env.reset(seed=seed)
+        pads, targets = env.task.pads, env.task._targets
+        assert targets[-1] == pads[-1] and len(env.waypoints) == len(targets) <= 6
+        fewer += len(targets) < 6
+        kept = [0] + [pads.index(t) for t in targets]
+        assert all(1 <= b - a <= 3 for a, b in zip(kept, kept[1:]))      # at most two left out in a row
+        put_on(env, targets[0])
+        env.step(act(env))
+        assert env.waypoint_index == 1
+    assert fewer > 50
 
 
 # Action sequences found by a scripted search (hill climbing over sequences

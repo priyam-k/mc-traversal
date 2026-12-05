@@ -1,9 +1,11 @@
 """Tasks for MinecraftEnv: world layout, reward and end condition.
 
-A task decides three things and nothing else:
+A task decides these things and nothing else:
     build(env, rng)   lay out the blocks, place the player, choose the goal
     potential(env)    "how close to done" score used for reward shaping
     finished(env)     True once the task has been achieved
+    update(env)       optional, runs after every game tick (ChainTask uses it
+                      to move on to the next waypoint)
 
 The reward each decision is
     -step_penalty + gamma * potential(s') - potential(s)
@@ -34,6 +36,9 @@ class Task:
 
     def finished(self, env):
         raise NotImplementedError
+
+    def update(self, env):
+        pass
 
     def _far(self, env):
         """Longest distance in the world. Added to every potential to keep it
@@ -363,8 +368,146 @@ class NeoTask(ReachTask):
         return env.on_ground and super().finished(env)
 
 
+class ChainTask(Task):
+    """A chain of floating platforms over lava, with a waypoint on each one.
+
+    Every jump is drawn at random: how far (`gap` blocks of air), up one, level
+    or down one, straight on or a turn left/right, and the size of the platform
+    landed on. The chain starts on a 3x3 pad and ends on a 3x3 pad with the
+    diamond in its middle. Falling lands in the lava.
+
+    The player is given the waypoint on the next platform as its target, and
+    the one after that. Landing on a platform moves the target on; landing
+    further along the chain skips the ones in between. Standing on the last
+    platform is success.
+
+    The shaping potential is the distance left along the whole route: to the
+    current waypoint, plus every leg after it. Measured only to the current
+    waypoint it would jump back up each time the target moved on, and the
+    player would be charged for making progress.
+
+    jumps      number of jumps, or (fewest, most) to draw it per episode
+    sizes      side lengths the middle platforms are drawn from, per side
+    gap_up     widest gap for a jump that climbs one block
+    gap_flat   widest gap for a level jump
+    gap_down   widest gap for a jump that drops one block
+               (the defaults were checked in the simulator: each is makeable
+               at 4 ticks per decision, also from a 1x1 onto a 1x1)
+    turns      allow the chain to change direction
+    skip       chance of leaving a middle waypoint out, so the player has to
+               cross more than one platform to reach its target (never more
+               than two left out in a row)
+    """
+
+    def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0):
+        self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
+        self.sizes = tuple(sizes)
+        self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
+        self.turns, self.skip = turns, skip
+
+    def _layout(self, env, rng):
+        """Pick the platforms: a list of (x0, x1, z0, z1, y), ends included, y
+        the height of the block, starting with the pad. Returns None if the
+        chain leaves the world or runs into itself, so the caller tries again."""
+        X, Y, Z = env.size
+        jumps = int(rng.integers(self.jumps[0], self.jumps[1] + 1))
+        x0, z0 = int(rng.integers(1, X - 4)), int(rng.integers(1, Z - 4))
+        y = int(rng.integers(0, Y - 1))                      # the diamond needs one layer above the last platform
+        pads = [(x0, x0 + 2, z0, z0 + 2, y)]
+        directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        d = directions[int(rng.integers(4))]
+        for k in range(1, jumps + 1):
+            if self.turns and k > 1 and rng.random() < 0.5:
+                d = [(d[1], d[0]), (-d[1], -d[0])][int(rng.integers(2))]   # turn left or right
+            rises = [r for r in (-1, 0, 1) if 0 <= y + r <= Y - 2]
+            rise = rises[int(rng.integers(len(rises)))]
+            gap = int(rng.integers(1, self.max_gap[rise] + 1))
+            y += rise
+            if k == jumps:
+                length = width = 3
+            else:
+                length = self.sizes[int(rng.integers(len(self.sizes)))]    # along the jump
+                width = self.sizes[int(rng.integers(len(self.sizes)))]     # across it
+            px0, px1, pz0, pz1, _ = pads[-1]
+            along = (px0, px1) if d[0] else (pz0, pz1)       # previous extent along the jump
+            across = (pz0, pz1) if d[0] else (px0, px1)      # and sideways to it
+            if d[0] + d[1] > 0:
+                a0 = along[1] + gap + 1
+                a1 = a0 + length - 1
+            else:
+                a1 = along[0] - gap - 1
+                a0 = a1 - length + 1
+            spare = (across[1] - across[0] + 1) - width      # slide sideways, keeping the two in line
+            shift = int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
+            c0 = across[0] + shift
+            c1 = c0 + width - 1
+            pad = (a0, a1, c0, c1, y) if d[0] else (c0, c1, a0, a1, y)
+            if not (1 <= pad[0] and pad[1] <= X - 2 and 1 <= pad[2] and pad[3] <= Z - 2):
+                return None
+            for qx0, qx1, qz0, qz1, _ in pads:               # at least one block clear of every other platform
+                if pad[0] <= qx1 + 1 and qx0 <= pad[1] + 1 and pad[2] <= qz1 + 1 and qz0 <= pad[3] + 1:
+                    return None
+            pads.append(pad)
+        return pads
+
+    def build(self, env, rng):
+        X, _, Z = env.size
+        pads = None
+        while pads is None:
+            pads = self._layout(env, rng)
+        self.pads = pads
+
+        env.fill(0, X, 0, 1, 0, Z, LAVA)
+        for x0, x1, z0, z1, y in pads:
+            env.fill(x0, x1 + 1, y, y + 1, z0, z1 + 1, STONE)
+        x0, _, z0, _, y = pads[-1]
+        env.blocks[x0 + 1, y + 1, z0 + 1] = DIAMOND
+        env.goal = (x0 + 1, y + 1, z0 + 1)
+        x0, _, z0, _, y = pads[0]
+        env.pos = [x0 + 1.5, y + 1.0, z0 + 1.5]
+        env.yaw = float(rng.uniform(-180, 180))
+
+        # One waypoint per platform after the pad: the middle of its top
+        kept, dropped = [], 0
+        for k in range(1, len(pads)):
+            last = k == len(pads) - 1
+            if not last and dropped < 2 and rng.random() < self.skip:
+                dropped += 1
+            else:
+                kept.append(k)
+                dropped = 0
+        self._targets = [pads[k] for k in kept]
+        env.waypoints = [((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2) for x0, x1, z0, z1, y in self._targets]
+        env.waypoint_index = 0
+
+        # Distance from each waypoint to the end of the route
+        self._rest = [0.0] * len(env.waypoints)
+        for i in range(len(env.waypoints) - 2, -1, -1):
+            self._rest[i] = self._rest[i + 1] + math.dist(env.waypoints[i], env.waypoints[i + 1])
+        self._base = max(self._far(env), math.dist(env.pos, env.waypoints[0]) + self._rest[0] + 1.0)
+
+    def _standing_on(self, env, pad):
+        x0, x1, z0, z1, y = pad
+        return (env.on_ground and y + 1 - 1e-6 <= env.pos[1] <= y + 2 + 1e-6
+                and x0 - 0.3 < env.pos[0] < x1 + 1.3 and z0 - 0.3 < env.pos[2] < z1 + 1.3)
+
+    def update(self, env):
+        for i in range(len(self._targets) - 1, env.waypoint_index - 1, -1):
+            if self._standing_on(env, self._targets[i]):
+                env.waypoint_index = i + 1
+                break
+
+    def potential(self, env):
+        i = min(env.waypoint_index, len(env.waypoints) - 1)
+        return self._base - (math.dist(env.pos, env.waypoints[i]) + self._rest[i])
+
+    def finished(self, env):
+        return env.waypoint_index >= len(env.waypoints)
+
+
 TASKS = {
     "reach": ReachTask, "jump": JumpTask, "mine": MineTask, "parkour": ParkourTask, "climb": ClimbTask,
+    "chain": ChainTask,
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
