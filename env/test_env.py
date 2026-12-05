@@ -1,0 +1,441 @@
+"""Checks for MinecraftEnv. Run from the project folder with:
+    uv run python -m env.test_env
+
+The speed and jump figures tested here are the ones given on minecraft.wiki
+(Player, Sprinting) and mcpk.wiki (Vertical Movement Formulas).
+"""
+
+import time
+
+import numpy as np
+from gymnasium.utils.env_checker import check_env
+
+from .mc_env import AIR, DIAMOND, LAVA, STONE, MinecraftEnv
+from .tasks import TASKS, Task
+
+
+class FlatTask(Task):
+    """Fixed layout for physics tests: flat floor, player at (4.5, 1, 2.5)
+    facing +Z, diamond at the far end. `setup` can add blocks."""
+
+    def __init__(self, setup=None):
+        self.setup = setup
+
+    def build(self, env, rng):
+        self._floor(env)
+        far = env.size[2] - 2
+        env.blocks[4, 1, far] = DIAMOND
+        env.goal = (4, 1, far)
+        self._spawn(env, 4, 2, 0.0)
+        if self.setup:
+            self.setup(env)
+
+    def finished(self, env):
+        return env.get_block(*env.goal) == AIR
+
+
+def make(setup=None, **kwargs):
+    """Environment with one tick per decision, for exact physics checks."""
+    kwargs.setdefault("turn_bins", (-10.0, -1.0, 0.0, 1.0, 10.0))
+    kwargs.setdefault("size", (16, 8, 16))
+    env = MinecraftEnv(task=FlatTask(setup), action_repeat=1, max_steps=100_000, **kwargs)
+    env.reset(seed=0)
+    return env
+
+
+def act(env, forward=0, strafe=0, jump=False, sprint=False, attack=False, use=False, turn=0.0, look=0.0):
+    """Build an action. forward: 1 W, -1 S. strafe: 1 A, -1 D. turn/look in degrees per tick."""
+    return np.array([
+        {0: 0, 1: 1, -1: 2}[forward], {0: 0, 1: 1, -1: 2}[strafe],
+        int(jump), int(sprint), int(attack), int(use),
+        env.turn_bins.index(float(turn)), env.turn_bins.index(float(look)),
+    ])
+
+
+def speed_after(env, ticks, **keys):
+    """Blocks per second along +Z after holding some keys for a while."""
+    for _ in range(ticks):
+        env.step(act(env, **keys))
+    before = env.pos[2]
+    env.step(act(env, **keys))
+    return (env.pos[2] - before) * 20
+
+
+def test_api():
+    for task in TASKS:
+        check_env(MinecraftEnv(task=task), skip_render_check=True)
+    check_env(MinecraftEnv(task="parkour", grid_frame="agent"), skip_render_check=True)
+    check_env(MinecraftEnv(task="parkour", grid="front", grid_frame="agent"), skip_render_check=True)
+    env = MinecraftEnv(task="jump", size=(16, 8, 16), render_mode="rgb_array")
+    env.reset(seed=1)
+    assert env.render().shape == (16 * 24, 16 * 24, 3)
+    assert env.action_space.nvec.tolist() == [3, 3, 2, 2, 2, 2, 7, 7]
+    full = MinecraftEnv(task="reach").observation_space.shape[0]
+    front = MinecraftEnv(task="reach", grid="front", grid_frame="agent").observation_space.shape[0]
+    assert full == 21 + 11 * 5 * 11 and front == 21 + 7 * 5 * 11
+
+
+def test_seeding():
+    a, b = MinecraftEnv(task="jump"), MinecraftEnv(task="jump")
+    oa, _ = a.reset(seed=7)
+    ob, _ = b.reset(seed=7)
+    assert np.array_equal(oa, ob)
+    oc, _ = b.reset(seed=8)
+    assert not np.array_equal(oa, oc)
+
+
+def test_walk_and_sprint_speed():
+    walk = speed_after(make(), 30, forward=1)
+    assert abs(walk - 4.317) < 0.005, walk                    # wiki: 4.317 m/s
+    env = make(size=(16, 8, 64))
+    sprint = speed_after(env, 40, forward=1, sprint=True)
+    assert abs(sprint - 5.612) < 0.005, sprint                # wiki: 5.612 m/s
+    assert env.sprinting
+
+
+def test_sprint_rules():
+    env = make()
+    env.step(act(env, sprint=True))                           # sprint key without W
+    assert not env.sprinting
+    env.step(act(env, forward=1, sprint=True))
+    assert env.sprinting
+    env.step(act(env, forward=1))                             # key released, W held: still sprinting
+    assert env.sprinting
+    env.step(act(env))                                        # W released
+    assert not env.sprinting
+    env.step(act(env, forward=-1, sprint=True))               # no sprinting backwards
+    assert not env.sprinting
+
+    def wall(env):
+        env.fill(0, 16, 1, 3, 6, 7, STONE)
+    env = make(wall)
+    for _ in range(40):
+        env.step(act(env, forward=1, sprint=True))
+    assert not env.sprinting and env.pos[2] < 5.71            # running into a wall stops it
+
+
+def test_diagonal_input_is_2_percent_stronger():
+    """The quirk behind 45-degree strafes: W+A accelerates 1/0.98 times as
+    hard as W alone."""
+    straight = make(size=(64, 8, 64))
+    for _ in range(40):
+        straight.step(act(straight, forward=1))
+    diagonal = make(size=(64, 8, 64))
+    for _ in range(40):
+        diagonal.step(act(diagonal, forward=1, strafe=1))
+    v_straight = np.hypot(straight.vel[0], straight.vel[2])
+    v_diagonal = np.hypot(diagonal.vel[0], diagonal.vel[2])
+    assert abs(v_diagonal / v_straight - 1 / 0.98) < 1e-6, v_diagonal / v_straight
+
+
+def test_jump_height_and_air_time():
+    env = make()
+    env.step(act(env))
+    env.step(act(env, jump=True))
+    top, air_ticks = env.pos[1], 1
+    while not env.on_ground:
+        env.step(act(env))
+        top = max(top, env.pos[1])
+        air_ticks += 1
+    assert abs((top - 1.0) - 1.2522) < 0.0005, top - 1.0      # wiki: about 1.2522 blocks
+    assert air_ticks == 12, air_ticks                         # mcpk: 12 ticks for a flat jump
+    assert abs(env.pos[1] - 1.0) < 1e-9
+
+
+def hop_speed(env, hops=20):
+    """Average blocks per second over repeated sprint jumps with jump held."""
+    keys = dict(forward=1, sprint=True, jump=True)
+    landings = []
+    was_on_ground = True
+    while len(landings) < hops:
+        env.step(act(env, **keys))
+        if env.on_ground and not was_on_ground:
+            landings.append((env.steps, env.pos[2]))
+        was_on_ground = env.on_ground
+    (t0, z0), (t1, z1) = landings[5], landings[-1]
+    return (z1 - z0) / (t1 - t0) * 20, (t1 - t0) / (len(landings) - 6)
+
+
+def test_sprint_jumping():
+    env = make(size=(16, 8, 400))
+    speed, period = hop_speed(env)
+    assert abs(speed - 7.127) < 0.01, speed                   # wiki: 7.127 m/s
+    assert period == 12, period
+
+
+def test_head_hitter():
+    """Sprint jumping under a ceiling two blocks above the floor: the ceiling
+    cancels the upward speed, so the player lands after 3 ticks instead of 12,
+    and the 10-tick jump cooldown then sets the rhythm. (The resulting speed
+    is not checked against a published figure; none was found.)"""
+    def ceiling(env):
+        env.fill(0, 16, 3, 4, 0, env.size[2], STONE)
+    env = make(ceiling, size=(16, 8, 400))
+    for _ in range(30):
+        env.step(act(env, forward=1, sprint=True))
+    env.step(act(env, forward=1, sprint=True, jump=True))
+    air_ticks = 1
+    while not env.on_ground:
+        env.step(act(env, forward=1, sprint=True, jump=True))
+        air_ticks += 1
+    assert air_ticks == 3, air_ticks                          # mcpk: 3 ticks under a 2-block ceiling
+    speed, period = hop_speed(env)
+    assert period == 10, period
+    assert speed > 5.612, speed                               # faster than plain sprinting
+
+
+def test_wall_blocks_and_jump_clears():
+    def wall(env):
+        env.fill(0, 16, 1, 2, 5, 6, STONE)
+
+    env = make(wall)
+    for _ in range(80):
+        env.step(act(env, forward=1))
+    assert env.pos[2] < 5.0 - 0.29, env.pos                   # stopped at the wall
+
+    env = make(wall)
+    for _ in range(80):
+        env.step(act(env, forward=1, jump=True))
+    assert env.pos[2] > 6.3, env.pos                          # got over it
+
+
+def test_side_walls():
+    env = make()
+    for _ in range(200):
+        env.step(act(env, forward=-1, strafe=1))
+    assert 0.29 < env.pos[2] < 0.31 and 15.69 < env.pos[0] < 15.71, env.pos
+
+
+def cross_trench(width, sprint, jump_from):
+    """Run at a lava trench starting at z=10 and jump once past `jump_from`.
+    Returns True if the player ends up on the far side."""
+    def trench(env):
+        env.fill(0, 16, 0, 1, 10, 10 + width, LAVA)
+    env = make(trench, size=(16, 8, 32))
+    for _ in range(120):
+        jump = jump_from is not None and env.pos[2] > jump_from and env.pos[2] < 10.5
+        _, _, terminated, _, info = env.step(act(env, forward=1, sprint=sprint, jump=jump))
+        if terminated:
+            return False
+    return env.pos[2] > 10 + width + 0.3
+
+
+def test_trench():
+    assert not cross_trench(1, sprint=False, jump_from=None)  # walking in is fatal
+    assert cross_trench(1, sprint=False, jump_from=9.5)
+    assert cross_trench(2, sprint=False, jump_from=10.0)      # needs a jump from the edge
+    assert not cross_trench(3, sprint=False, jump_from=10.0)  # too far at walking speed
+    assert cross_trench(3, sprint=True, jump_from=10.0)
+    # Four blocks needs speed carried over from an earlier jump; a plain
+    # sprinting run-up falls just short.
+    assert not cross_trench(4, sprint=True, jump_from=10.0)
+
+
+def test_raycast_and_mining():
+    def block_ahead(env):
+        env.blocks[4, 2, 5] = DIAMOND                         # eye level, 2 blocks ahead
+        env.goal = (4, 2, 5)
+
+    env = make(block_ahead)
+    hit = env.raycast()
+    assert hit is not None and hit[0] == (4, 2, 5) and hit[1] == (0, 0, -1)
+    assert abs(hit[2] - 2.5) < 1e-9
+
+    for _ in range(env.break_ticks):
+        assert env.get_block(4, 2, 5) == DIAMOND
+        _, reward, terminated, _, info = env.step(act(env, attack=True))
+    assert env.get_block(4, 2, 5) == AIR and terminated and info["is_success"]
+    assert reward > 9
+
+    env = make(block_ahead)                                   # looking away resets progress
+    for _ in range(5):
+        env.step(act(env, attack=True))
+    assert env.mine_progress == 5
+    for _ in range(3):
+        env.step(act(env, turn=10, attack=True))
+    assert env.mine_progress == 0 and env.get_block(4, 2, 5) == DIAMOND
+
+
+def test_turning():
+    env = make()
+    for _ in range(9):
+        env.step(act(env, turn=10))                           # 9 ticks * 10 degrees
+    assert abs(env.yaw - 90.0) < 1e-9
+    look = env.look_vector()
+    assert abs(look[0] + 1.0) < 1e-9 and abs(look[2]) < 1e-9   # yaw 90 faces -X
+    for _ in range(20):
+        env.step(act(env, look=10))
+    assert env.pitch == 90.0
+
+
+def test_placing():
+    def give(env):
+        env.inventory = 2
+
+    env = make(give)
+    for _ in range(5):
+        env.step(act(env, look=10))                           # look 50 degrees down
+    hit = env.raycast()
+    assert hit is not None and hit[1] == (0, 1, 0)            # top face of the floor
+    target = (hit[0][0], hit[0][1] + 1, hit[0][2])
+    env.step(act(env, use=True))
+    assert env.get_block(*target) == STONE and env.inventory == 1
+
+
+def test_agent_frame_grid():
+    """With grid_frame="agent" the block straight ahead lands in the same
+    grid cell whichever way the player faces."""
+    def pillars(env):
+        env.blocks[4, 1, 5] = STONE                           # 3 blocks toward +Z
+        env.blocks[1, 1, 2] = LAVA                            # 3 blocks toward -X
+    for frame in ("agent", "world"):
+        env = make(pillars, grid_frame=frame)
+        r = env.view_radius
+        def cell(ahead, left):
+            grid = env._get_obs()[21:].reshape(env._grid_shape)
+            return grid[ahead + r, env.view_down, left + r]   # the layer at foot height
+        if frame == "agent":
+            assert cell(3, 0) == 1.0                          # stone ahead
+            assert cell(0, -3) == -1.0                        # facing +Z, -X is to the right
+            for _ in range(9):
+                env.step(act(env, turn=10))                   # now facing -X
+            assert cell(3, 0) == -1.0                         # lava ahead
+            assert cell(0, 3) == 1.0                          # stone to the left
+        else:
+            assert cell(0, 3) == 1.0 and cell(-3, 0) == -1.0  # (x, z) offsets, any facing
+
+
+def test_shaping_reward():
+    env = make()
+    total = sum(env.step(act(env, forward=1))[1] for _ in range(40))
+    assert total > 0                                          # moving toward the goal pays
+    env = make()
+    total = sum(env.step(act(env, forward=-1))[1] for _ in range(40))
+    assert total < 0
+
+
+def test_shaping_modes():
+    """Reward for one decision of standing still, and of walking forward."""
+    def first_rewards(shaping):
+        env = make(shaping=shaping)
+        still = env.step(act(env))[1]
+        env = make(shaping=shaping)
+        for _ in range(10):
+            moving = env.step(act(env, forward=1))[1]
+        return still, moving
+    still, moving = first_rewards("discounted")
+    assert still < -0.1 and moving > 0                        # waiting is costly
+    still, moving = first_rewards("difference")
+    assert abs(still + 0.01) < 1e-9 and moving > 0.1          # waiting costs only the step penalty
+    still, moving = first_rewards("none")
+    assert abs(still + 0.01) < 1e-9 and abs(moving + 0.01) < 1e-9
+
+
+def neo_env(neo=1, **kwargs):
+    """NeoTask with the agent's real settings (4 ticks per decision, default
+    turn bins). Returns the env, the path's x, its first z and the wall's first z."""
+    env = MinecraftEnv(task="neo", task_kwargs={"neo": neo}, **kwargs)
+    env.reset(seed=0)
+    return env, *env.task.layout(env)
+
+
+def test_neo_layout():
+    for name, kwargs, neo in [("neo", None, 1), ("neo2", None, 2), ("neo3", None, 3), ("neo", {"neo": 2}, 2)]:
+        env = MinecraftEnv(task=name, task_kwargs=kwargs)
+        env.reset(seed=0)
+        assert env.task.neo == neo
+        x, z0, wall0 = env.task.layout(env)
+        length = env.task.length                # "neo3" has a longer path for a 6-block run-up
+        assert length == (15 if name == "neo3" else 10)
+        assert (x, z0, wall0) == ((16, 8, 14) if name == "neo3" else (16, 11, 15))
+        path = [(x, 0, z) for z in range(z0, z0 + length)]
+        wall = [(x, y, z) for y in (1, 2, 3) for z in range(wall0, wall0 + neo)]
+        goal = (x, 1, z0 + length - 1)
+        stone = np.argwhere(env.blocks == STONE)
+        assert sorted(map(tuple, stone.tolist())) == sorted(path + wall)   # nothing else is solid
+        assert np.argwhere(env.blocks == DIAMOND).tolist() == [list(goal)] and env.goal == goal
+        floor = env.blocks[:, 0, :]
+        assert (floor == LAVA).sum() == 32 * 32 - length              # lava under and beside everything
+        assert (env.blocks[:, 1:, :] == LAVA).sum() == 0
+        assert wall0 - z0 >= 3 and goal[2] - (wall0 + neo) >= 3   # run-up and landing room
+        assert env.pos == [x + 0.5, 1.0, z0 + 0.5] and env.yaw == 0.0 and env.on_ground
+        again = MinecraftEnv(task=name, task_kwargs=kwargs)
+        again.reset(seed=123)
+        assert np.array_equal(env.blocks, again.blocks)           # same layout whatever the seed
+
+    for bad in (dict(task_kwargs={"neo": 7}), dict(task_kwargs={"height": 1}),
+                dict(size=(32, 3, 32)), dict(size=(32, 8, 10))):
+        try:
+            MinecraftEnv(task="neo", **bad).reset(seed=0)
+        except AssertionError:
+            continue
+        raise AssertionError(f"expected {bad} to be rejected")
+
+
+def test_neo_wall_blocks():
+    """Going straight at the wall never gets past it: walking, sprinting,
+    jumping or sprint jumping."""
+    for neo in (1, 2, 3):
+        for keys in (dict(), dict(sprint=True), dict(jump=True), dict(sprint=True, jump=True)):
+            env, x, z0, wall0 = neo_env(neo)
+            for _ in range(60):
+                _, _, terminated, truncated, info = env.step(act(env, forward=1, **keys))
+                assert not terminated and not info["is_success"] and not info["dead"]
+                assert env.pos[2] < wall0 - 0.29 and env.pos[1] < 2.3, env.pos
+            assert abs(env.pos[0] - (x + 0.5)) < 1e-9             # still on the path
+
+
+def test_neo_lava():
+    for strafe in (1, -1):
+        env, x, z0, wall0 = neo_env()
+        for _ in range(20):
+            _, reward, terminated, _, info = env.step(act(env, strafe=strafe))
+            if terminated:
+                break
+        assert terminated and info["dead"] and not info["is_success"] and reward < -4
+
+
+# Action sequences found by a scripted search (hill climbing over sequences
+# of real actions), one row per decision at the default action_repeat=4 and
+# turn bins. Both jump out to the side, pass the wall in the air and land
+# back on the path.
+NEO_SOLUTIONS = {
+    1: [[1, 1, 1, 1, 0, 0, 5, 3], [1, 0, 0, 1, 0, 0, 0, 3], [1, 0, 1, 0, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 6, 3],
+        [1, 0, 0, 0, 0, 0, 1, 3], [2, 2, 0, 0, 0, 0, 0, 3], [1, 2, 0, 1, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 0, 3]],
+    2: [[1, 0, 1, 1, 0, 0, 0, 3], [1, 0, 0, 1, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 3, 3], [1, 2, 1, 1, 0, 0, 1, 3],
+        [1, 2, 0, 0, 0, 0, 2, 3], [1, 2, 0, 1, 0, 0, 4, 3], [1, 2, 0, 0, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 5, 3]],
+}
+
+
+def test_neo_is_possible():
+    for neo, actions in NEO_SOLUTIONS.items():
+        env, x, z0, wall0 = neo_env(neo)
+        off_path = False
+        for action in actions:
+            assert env.action_space.contains(np.array(action))
+            _, reward, terminated, _, info = env.step(np.array(action))
+            beside_wall = wall0 - 0.3 < env.pos[2] < wall0 + neo + 0.3
+            off_path = off_path or (beside_wall and abs(env.pos[0] - (x + 0.5)) > 0.8)
+        assert terminated and info["is_success"] and not info["dead"] and reward > 9, (neo, info)
+        assert off_path and env.on_ground and env.pos[2] > wall0 + neo    # went around, standing behind it
+
+
+def speed():
+    env = MinecraftEnv(task="parkour")
+    env.reset(seed=0)
+    n = 20_000
+    start = time.perf_counter()
+    for _ in range(n):
+        _, _, terminated, truncated, _ = env.step(env.action_space.sample())
+        if terminated or truncated:
+            env.reset()
+    rate = n / (time.perf_counter() - start)
+    print(f"speed: {rate:,.0f} decisions per second ({rate * env.action_repeat:,.0f} game ticks)")
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for test in tests:
+        test()
+        print("ok  ", test.__name__)
+    speed()

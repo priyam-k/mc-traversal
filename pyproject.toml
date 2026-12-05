@@ -1,0 +1,13 @@
+[project]
+name = "mc-traversal"
+version = "0.1.0"
+description = "Learned Minecraft parkour/traversal: a planner picks waypoints, an RL policy moves between them."
+requires-python = ">=3.12"
+dependencies = [
+    "gymnasium==1.4.0",
+    "stable-baselines3==2.9.2",
+    "torch==2.15.0",
+    "numpy==2.5.5",
+    "matplotlib==3.11.2",
+    "pillow==13.0.0",
+]

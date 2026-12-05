@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.DS_Store
+runs/
+logs/
+demo/
+
+# Fabric mod build output
+mod/.gradle/
+mod/build/
+mod/run/

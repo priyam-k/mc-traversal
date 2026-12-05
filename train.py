@@ -1,0 +1,44 @@
+# train.py
+import argparse
+
+from stable_baselines3 import PPO
+from stable_baselines3.common.env_util import make_vec_env
+
+from env import MinecraftEnv
+
+# cli options for easy experimentation
+# > uv run train.py --task reach --seed 1 --steps 1000000
+parser = argparse.ArgumentParser()
+parser.add_argument("--task", default="reach")
+parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--steps", type=int, default=100_000)
+parser.add_argument("--name", type=str, default=None)
+# experiment options
+parser.add_argument("--grid-frame", choices=["agent", "world"], default="agent",
+                    help="block grid turned to face the way the agent faces, or fixed to the world axes")
+parser.add_argument("--grid", choices=["front", "full"], default="front",
+                    help="see only the blocks in front, or all around")
+parser.add_argument("--shaping", choices=["discounted", "none"], default="discounted",
+                    help="potential-based reward shaping on, or off (sparse reward only)")
+parser.add_argument("--ent-coef", type=float, default=0.0,
+                    help="PPO entropy bonus weight; 0.0 is the SB3 default")
+parser.add_argument("--clip-range", type=float, default=0.2,
+                    help="PPO clip threshold (epsilon); 0.2 is the SB3 default")
+args = parser.parse_args()
+
+run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
+
+env = make_vec_env(
+    lambda: MinecraftEnv(task=args.task, grid_frame=args.grid_frame, grid=args.grid,
+                         shaping=args.shaping),
+    n_envs=8,
+    seed=args.seed,
+    monitor_dir=f"runs/{run_name}",
+    monitor_kwargs={"info_keywords": ("is_success",)},
+)
+
+model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
+            clip_range=args.clip_range)
+
+model.learn(total_timesteps=args.steps)
+model.save(f"runs/{run_name}/model")
