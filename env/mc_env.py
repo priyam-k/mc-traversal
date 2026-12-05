@@ -8,15 +8,16 @@ runs every task.
 Coordinates follow Minecraft: +Y is up, yaw 0 faces +Z, yaw increases clockwise
 when seen from above, and positive pitch looks down.
 
-ACTION: eight discrete choices per decision (gymnasium MultiDiscrete)
+ACTION: nine discrete choices per decision (gymnasium MultiDiscrete)
     0 forward/back   0 none, 1 W, 2 S
     1 strafe         0 none, 1 A (left), 2 D (right)
     2 jump           0 off, 1 held
     3 sprint         0 off, 1 held
-    4 attack         0 off, 1 held (left click: hold to break a block)
-    5 use            0 off, 1 pressed (right click: place a block)
-    6 turn           index into turn_bins, degrees per tick, + is right
-    7 look           index into turn_bins, degrees per tick, + is down
+    4 sneak          0 off, 1 held
+    5 attack         0 off, 1 held (left click: hold to break a block)
+    6 use            0 off, 1 pressed (right click: place a block)
+    7 turn           index into turn_bins, degrees per tick, + is right
+    8 look           index into turn_bins, degrees per tick, + is down
 Each decision is held for action_repeat game ticks (20 ticks = 1 second).
 
 OBSERVATION: one flat float vector, see MinecraftEnv._get_obs.
@@ -30,7 +31,17 @@ by ceilings and walls (which gives head-hitter jumps). The tests check walking
 4.317 m/s, sprinting 5.612 m/s, sprint-jumping 7.127 m/s, a 1.2522-block jump
 and 12 ticks of air time against the wiki's figures.
 
-Left out or simplified: sneaking, hunger, fall damage, status effects, slabs
+SNEAKING follows the game's own code (checked against the 26.3 client):
+  - Holding sneak stops the player walking off an edge from that same tick.
+    Only the distance moved is cut; the speed is kept.
+  - The slow-down (input x0.3), the 1.5-block hitbox and the lower eyes start
+    one tick after the key goes down and end one tick after it comes up.
+  - Sprint cannot be started while sneaking, but a sprint already under way
+    carries on.
+  - The player stays crouched after the key is released for as long as there
+    is no room to stand.
+
+Left out or simplified: hunger, fall damage, status effects, slabs
 and stairs (so no step-up), non-default block slipperiness, the game's
 sine lookup table, and the 8-degree "minor collision" rule (here any wall
 contact stops a sprint). Lava ends the episode instead of doing damage.
@@ -53,6 +64,8 @@ BREAKABLE = (DIAMOND,)         # blocks that left click can break
 PLAYER_HALF_WIDTH = 0.3
 PLAYER_HEIGHT = 1.8
 EYE_HEIGHT = 1.62
+SNEAK_HEIGHT = 1.5
+SNEAK_EYE_HEIGHT = 1.27
 REACH = 4.5
 
 # Movement constants, in blocks and ticks
@@ -67,6 +80,9 @@ SPRINT_JUMP_BOOST = 0.2        # added along the facing direction on a sprint ju
 GROUND_FRICTION = 0.546        # block slipperiness 0.6 * 0.91
 AIR_FRICTION = 0.91
 INPUT_SCALE = 0.98
+SNEAK_INPUT = 0.3              # movement keys count this much while sneaking
+EDGE_STEP = 0.05               # a sneaking move is cut back in steps of this size
+STEP_HEIGHT = 0.6              # ground this close below the feet counts as "an edge to stay on"
 MOMENTUM_CUTOFF = 0.003        # smaller speeds are set to zero
 RESTING_VY = -GRAVITY * DRAG_Y  # vertical speed of a player standing still
 EPS = 1e-6
@@ -74,7 +90,7 @@ EPS = 1e-6
 FORWARD_KEYS = (0.0, 1.0, -1.0)     # none, W, S
 STRAFE_KEYS = (0.0, 1.0, -1.0)      # none, A (left), D (right)
 DEFAULT_TURN_BINS = (-10.0, -3.0, -1.0, 0.0, 1.0, 3.0, 10.0)
-HEAD_SIZE = 21                      # observation values before the block grid
+HEAD_SIZE = 22                      # observation values before the block grid
 
 
 class MinecraftEnv(gym.Env):
@@ -154,7 +170,7 @@ class MinecraftEnv(gym.Env):
         self.task = make_task(task, **(task_kwargs or {}))
 
         n_turn = len(self.turn_bins)
-        self.action_space = spaces.MultiDiscrete([3, 3, 2, 2, 2, 2, n_turn, n_turn])
+        self.action_space = spaces.MultiDiscrete([3, 3, 2, 2, 2, 2, 2, n_turn, n_turn])
 
         # Block grid offsets: forward/left in the agent frame, x/z in the world frame
         r = view_radius
@@ -184,6 +200,9 @@ class MinecraftEnv(gym.Env):
         self.pitch = 0.0                # degrees, positive looks down
         self.on_ground = False
         self.sprinting = False
+        self.sneaking = False           # crouched; follows the sneak key one tick late
+        self.height = PLAYER_HEIGHT     # 1.8 standing, 1.5 crouched
+        self.fall_distance = 0.0        # blocks fallen since last on the ground
         self.hit_wall = False           # ran into a block sideways last tick
         self.jump_delay = 0
         self.dead = False
@@ -237,17 +256,19 @@ class MinecraftEnv(gym.Env):
 
     # ---------------------------------------------------------------- physics
 
-    def _cells(self, x, y, z):
-        """Integer block ranges overlapped by the player's box at (x, y, z)."""
+    def _cells(self, x, y, z, height=None):
+        """Integer block ranges overlapped by the player's box at (x, y, z).
+        The box is as tall as the player currently is unless height is given."""
         hw = PLAYER_HALF_WIDTH
+        h = self.height if height is None else height
         return (
             range(math.floor(x - hw + EPS), math.floor(x + hw - EPS) + 1),
-            range(math.floor(y + EPS), math.floor(y + PLAYER_HEIGHT - EPS) + 1),
+            range(math.floor(y + EPS), math.floor(y + h - EPS) + 1),
             range(math.floor(z - hw + EPS), math.floor(z + hw - EPS) + 1),
         )
 
-    def _collides(self, x, y, z):
-        xs, ys, zs = self._cells(x, y, z)
+    def _collides(self, x, y, z, height=None):
+        xs, ys, zs = self._cells(x, y, z, height)
         for bx in xs:
             for by in ys:
                 for bz in zs:
@@ -280,7 +301,7 @@ class MinecraftEnv(gym.Env):
                 p[1] = math.floor(p[1]) + 1.0
                 self.on_ground = True
             else:
-                p[1] = math.floor(p[1] + PLAYER_HEIGHT) - PLAYER_HEIGHT - EPS
+                p[1] = math.floor(p[1] + self.height) - self.height - EPS
         elif d > 0:
             p[axis] = math.floor(p[axis] + hw) - hw - EPS
         else:
@@ -288,7 +309,35 @@ class MinecraftEnv(gym.Env):
         self.vel[axis] = 0.0
         return True
 
-    def _tick(self, turn, look, forward, strafe, jump, sprint, attack, use):
+    def _ground_within(self, dx, dz, depth):
+        """True if a solid block lies within `depth` below the feet, with the
+        player's box shifted sideways by (dx, dz)."""
+        x, y, z = self.pos[0] + dx, self.pos[1], self.pos[2] + dz
+        hw = PLAYER_HALF_WIDTH - 1e-7
+        for bx in range(math.floor(x - hw), math.floor(x + hw) + 1):
+            for by in range(math.floor(y - depth - 1e-7), math.ceil(y)):
+                for bz in range(math.floor(z - hw), math.floor(z + hw) + 1):
+                    if self._is_solid(bx, by, bz):
+                        return True
+        return False
+
+    def _back_off_from_edge(self, dx, dz):
+        """Shorten a sideways move so the player's box stays over ground.
+        Each axis is cut back 0.05 at a time until there is ground under the
+        new spot (or the move is gone), then both together for the diagonal.
+        This is the game's Player.maybeBackOffFromEdge."""
+        def shorten(d):
+            return 0.0 if abs(d) <= EDGE_STEP else d - math.copysign(EDGE_STEP, d)
+
+        while dx != 0.0 and not self._ground_within(dx, 0.0, STEP_HEIGHT):
+            dx = shorten(dx)
+        while dz != 0.0 and not self._ground_within(0.0, dz, STEP_HEIGHT):
+            dz = shorten(dz)
+        while dx != 0.0 and dz != 0.0 and not self._ground_within(dx, dz, STEP_HEIGHT):
+            dx, dz = shorten(dx), shorten(dz)
+        return dx, dz
+
+    def _tick(self, turn, look, forward, strafe, jump, sprint, sneak, attack, use):
         """Advance the game by one tick (1/20 s).
         turn, look: degrees to rotate this tick. forward, strafe: -1, 0 or 1.
         The rest are key states."""
@@ -305,10 +354,11 @@ class MinecraftEnv(gym.Env):
                 v[i] = 0.0
 
         # Sprint starts with the sprint key while moving forward, and lasts
-        # until forward is released or a wall is hit
+        # until forward is released or a wall is hit. It cannot start while
+        # crouched, but crouching does not end it.
         if forward <= 0 or self.hit_wall:
             self.sprinting = False
-        elif sprint:
+        elif sprint and not self.sneaking:
             self.sprinting = True
 
         # Jump: needs the ground and no cooldown. Releasing the key clears
@@ -328,8 +378,9 @@ class MinecraftEnv(gym.Env):
         # Movement keys. Each input is scaled by 0.98; the pair is only
         # shortened to length 1 when it is longer than that, so a diagonal
         # (W plus A or D) ends up 2% stronger than W alone.
-        forward *= INPUT_SCALE
-        strafe *= INPUT_SCALE
+        scale = INPUT_SCALE * (SNEAK_INPUT if self.sneaking else 1.0)
+        forward *= scale
+        strafe *= scale
         length = math.hypot(forward, strafe)
         if length > 1.0:
             forward, strafe = forward / length, strafe / length
@@ -339,22 +390,41 @@ class MinecraftEnv(gym.Env):
         v[0] += (strafe * c - forward * s) * accel
         v[2] += (forward * c + strafe * s) * accel
 
+        # Sneak key: do not walk off an edge. This uses the key itself, so it
+        # works from the tick it is pressed. It applies on the ground, and in
+        # the last 0.6 of a short drop onto ground; never while moving up.
+        # Only the distance moved is cut, the velocity is left alone.
+        dx, dz = v[0], v[2]
+        if sneak and v[1] <= 0.0 and (was_on_ground or (
+                self.fall_distance < STEP_HEIGHT
+                and self._ground_within(0.0, 0.0, STEP_HEIGHT - self.fall_distance))):
+            dx, dz = self._back_off_from_edge(dx, dz)
+
         # Move: up/down first, then the larger of the two sideways moves
+        y_before = self.pos[1]
         self.on_ground = False
         self._move(1, v[1])
-        if abs(v[0]) < abs(v[2]):
-            hit_z = self._move(2, v[2])
-            hit_x = self._move(0, v[0])
+        if abs(dx) < abs(dz):
+            hit_z = self._move(2, dz)
+            hit_x = self._move(0, dx)
         else:
-            hit_x = self._move(0, v[0])
-            hit_z = self._move(2, v[2])
+            hit_x = self._move(0, dx)
+            hit_z = self._move(2, dz)
         self.hit_wall = hit_x or hit_z
+        if self.on_ground:
+            self.fall_distance = 0.0
+        elif self.pos[1] < y_before:
+            self.fall_distance += y_before - self.pos[1]
 
         # Gravity and friction, using the ground state from before the move
         v[1] = (v[1] - GRAVITY) * DRAG_Y
         friction = GROUND_FRICTION if was_on_ground else AIR_FRICTION
         v[0] *= friction
         v[2] *= friction
+
+        # Crouch or stand up for the next tick. Standing up needs headroom.
+        self.sneaking = sneak or (self.sneaking and self._collides(*self.pos, height=PLAYER_HEIGHT))
+        self.height = SNEAK_HEIGHT if self.sneaking else PLAYER_HEIGHT
 
         if self._touches(LAVA) or self.pos[1] < -2.0:
             self.dead = True
@@ -386,7 +456,8 @@ class MinecraftEnv(gym.Env):
     # ------------------------------------------------------------------- look
 
     def eye(self):
-        return (self.pos[0], self.pos[1] + EYE_HEIGHT, self.pos[2])
+        eye_height = SNEAK_EYE_HEIGHT if self.sneaking else EYE_HEIGHT
+        return (self.pos[0], self.pos[1] + eye_height, self.pos[2])
 
     def look_vector(self):
         yaw, pitch = math.radians(self.yaw), math.radians(self.pitch)
@@ -448,18 +519,19 @@ class MinecraftEnv(gym.Env):
          0-2   velocity: forward, up, left (relative to facing)
          3     on ground
          4     sprinting
-         5-6   sin, cos of yaw
-         7-8   sin, cos of pitch
-         9-11  goal relative to the eyes: forward, up, left
-         12    distance to goal
-         13    aim alignment with the goal (1 = looking straight at it)
-         14    crosshair is on the goal block
-         15    crosshair is on any solid block within reach
-         16    distance to the block under the crosshair (1 if none)
-         17    mining progress, 0 to 1
-         18    blocks left to place
-         19-20 position inside the current block, x and z
-         21+   block grid around the feet: 1 solid, -1 lava, 0 air.
+         5     sneaking (crouched)
+         6-7   sin, cos of yaw
+         8-9   sin, cos of pitch
+         10-12 goal relative to the eyes: forward, up, left
+         13    distance to goal
+         14    aim alignment with the goal (1 = looking straight at it)
+         15    crosshair is on the goal block
+         16    crosshair is on any solid block within reach
+         17    distance to the block under the crosshair (1 if none)
+         18    mining progress, 0 to 1
+         19    blocks left to place
+         20-21 position inside the current block, x and z
+         22+   block grid around the feet: 1 solid, -1 lava, 0 air.
                Flattened in (a, y, b) order, y from view_down below the feet
                to view_up above. With grid_frame="world", a and b are the
                world's x and z. With grid_frame="agent", a counts blocks
@@ -481,6 +553,7 @@ class MinecraftEnv(gym.Env):
             (vx * lx + vz * lz) / 0.25,
             1.0 if self.on_ground else 0.0,
             1.0 if self.sprinting else 0.0,
+            1.0 if self.sneaking else 0.0,
             s, c,
             math.sin(pitch), math.cos(pitch),
             (rx * fx + rz * fz) / 8.0,
@@ -531,11 +604,12 @@ class MinecraftEnv(gym.Env):
     def step(self, action):
         a = np.asarray(action).astype(int).ravel()
         forward, strafe = FORWARD_KEYS[a[0]], STRAFE_KEYS[a[1]]
-        jump, sprint, attack, use = bool(a[2]), bool(a[3]), bool(a[4]), bool(a[5])
-        turn, look = self.turn_bins[a[6]], self.turn_bins[a[7]]
+        jump, sprint, sneak = bool(a[2]), bool(a[3]), bool(a[4])
+        attack, use = bool(a[5]), bool(a[6])
+        turn, look = self.turn_bins[a[7]], self.turn_bins[a[8]]
         for t in range(self.action_repeat):
             # A held right click places one block per decision, not one per tick
-            self._tick(turn, look, forward, strafe, jump, sprint, attack, use and t == 0)
+            self._tick(turn, look, forward, strafe, jump, sprint, sneak, attack, use and t == 0)
             if self.dead or self.task.finished(self):
                 break
         self.steps += 1

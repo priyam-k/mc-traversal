@@ -43,11 +43,12 @@ def make(setup=None, **kwargs):
     return env
 
 
-def act(env, forward=0, strafe=0, jump=False, sprint=False, attack=False, use=False, turn=0.0, look=0.0):
+def act(env, forward=0, strafe=0, jump=False, sprint=False, sneak=False, attack=False, use=False,
+        turn=0.0, look=0.0):
     """Build an action. forward: 1 W, -1 S. strafe: 1 A, -1 D. turn/look in degrees per tick."""
     return np.array([
         {0: 0, 1: 1, -1: 2}[forward], {0: 0, 1: 1, -1: 2}[strafe],
-        int(jump), int(sprint), int(attack), int(use),
+        int(jump), int(sprint), int(sneak), int(attack), int(use),
         env.turn_bins.index(float(turn)), env.turn_bins.index(float(look)),
     ])
 
@@ -69,10 +70,10 @@ def test_api():
     env = MinecraftEnv(task="jump", size=(16, 8, 16), render_mode="rgb_array")
     env.reset(seed=1)
     assert env.render().shape == (16 * 24, 16 * 24, 3)
-    assert env.action_space.nvec.tolist() == [3, 3, 2, 2, 2, 2, 7, 7]
+    assert env.action_space.nvec.tolist() == [3, 3, 2, 2, 2, 2, 2, 7, 7]
     full = MinecraftEnv(task="reach").observation_space.shape[0]
     front = MinecraftEnv(task="reach", grid="front", grid_frame="agent").observation_space.shape[0]
-    assert full == 21 + 11 * 5 * 11 and front == 21 + 7 * 5 * 11
+    assert full == 22 + 11 * 5 * 11 and front == 22 + 7 * 5 * 11
 
 
 def test_seeding():
@@ -112,6 +113,121 @@ def test_sprint_rules():
     for _ in range(40):
         env.step(act(env, forward=1, sprint=True))
     assert not env.sprinting and env.pos[2] < 5.71            # running into a wall stops it
+
+
+def ledge(env):
+    """Remove the floor from z = 8 on, leaving a drop out of the world."""
+    env.fill(0, env.size[0], 0, 1, 8, env.size[2], AIR)
+
+
+def test_sneak_speed_and_delay():
+    env = make()
+    sneak = speed_after(env, 30, forward=1, sneak=True)
+    assert abs(sneak - 1.295) < 0.005, sneak                  # wiki: 1.295 m/s
+    assert env.sneaking and env.height == 1.5
+    assert abs(env.eye()[1] - (env.pos[1] + 1.27)) < 1e-9
+    assert env._get_obs()[5] == 1.0
+
+    # The slow-down starts one tick after the key goes down, and ends one
+    # tick after it comes up
+    a, b = make(), make()
+    a.step(act(a, forward=1))
+    b.step(act(b, forward=1, sneak=True))
+    assert a.pos[2] == b.pos[2] and b.sneaking and not a.sneaking
+    a.step(act(a, forward=1))
+    b.step(act(b, forward=1))                                 # released, but still slow this tick
+    assert b.pos[2] < a.pos[2] and not b.sneaking and b.height == 1.8
+
+
+def test_sneak_stops_at_an_edge():
+    env = make(ledge)
+    for _ in range(200):
+        env.step(act(env, forward=1, sneak=True))
+    # Stops with the middle of the body past the edge and the box still on it
+    assert env.on_ground and env.pos[1] == 1.0 and not env.dead
+    assert 8.25 < env.pos[2] < 8.3, env.pos
+    assert env.vel[2] > 0.02                                  # the speed is kept, only the move is cut
+
+    # It works from the tick the key is pressed, at walking speed too
+    env = make(ledge)
+    while env.pos[2] < 8.1:
+        env.step(act(env, forward=1))
+    for _ in range(20):
+        env.step(act(env, forward=1, sneak=True))
+    assert env.on_ground and env.pos[1] == 1.0 and env.pos[2] < 8.3
+
+    # A diagonal walk into a corner stops on both axes
+    def corner(env):
+        ledge(env)
+        env.fill(0, 4, 0, 1, 0, env.size[2], AIR)
+    env = make(corner)
+    for _ in range(300):
+        env.step(act(env, forward=1, strafe=-1, sneak=True))  # +Z and -X
+    assert env.on_ground and 8.25 < env.pos[2] < 8.3 and 3.7 < env.pos[0] < 3.75, env.pos
+
+    # Without sneak the same walk falls off
+    env = make(ledge)
+    for _ in range(200):
+        _, _, terminated, _, info = env.step(act(env, forward=1))
+        if terminated:
+            break
+    assert info["dead"]
+
+
+def test_sneak_does_not_hold_a_jump():
+    env = make(ledge)
+    for _ in range(200):
+        env.step(act(env, forward=1, sneak=True))
+    z = env.pos[2]
+    env.step(act(env, forward=1, sneak=True, jump=True))      # moving up: the edge rule is off
+    assert env.pos[1] > 1.0 and env.pos[2] > z + 0.02
+    for _ in range(40):
+        _, _, terminated, _, info = env.step(act(env, forward=1, sneak=True))
+        if terminated:
+            break
+    assert info["dead"]                                       # jumped off the edge
+
+
+def test_sneak_and_sprint():
+    env = make(size=(16, 8, 64))
+    env.step(act(env, forward=1, sneak=True))
+    for _ in range(5):
+        env.step(act(env, forward=1, sprint=True, sneak=True))
+    assert env.sneaking and not env.sprinting                 # cannot start a sprint while crouched
+    env = make(size=(16, 8, 64))
+    for _ in range(5):
+        env.step(act(env, forward=1, sprint=True))
+    for _ in range(5):
+        env.step(act(env, forward=1, sneak=True))
+    assert env.sneaking and env.sprinting                     # but crouching does not end one
+
+
+def test_sneak_height():
+    def roof(env):
+        env.fill(0, env.size[0], 3, 4, 0, env.size[2], STONE)   # two blocks of headroom
+
+    def peak(sneak):
+        env = make(roof)
+        env.step(act(env, sneak=sneak))
+        top = 0.0
+        for _ in range(12):
+            env.step(act(env, sneak=sneak, jump=True))
+            top = max(top, env.pos[1])
+        return top - 1.0
+
+    assert abs(peak(False) - 0.2) < 1e-3                      # 1.8 tall: head hits the roof
+    assert abs(peak(True) - 0.5) < 1e-3                       # 1.5 tall: rises higher
+
+    # Let go of sneak high under the roof: no room to stand, so still crouched
+    env = make(roof)
+    env.step(act(env, sneak=True))
+    env.step(act(env, sneak=True, jump=True))
+    env.step(act(env, sneak=True))
+    env.step(act(env))
+    assert env.pos[1] > 1.2 and env.sneaking and env.height == 1.5
+    for _ in range(15):
+        env.step(act(env))
+    assert env.on_ground and not env.sneaking and env.height == 1.8
 
 
 def test_diagonal_input_is_2_percent_stronger():
@@ -292,7 +408,7 @@ def test_agent_frame_grid():
         env = make(pillars, grid_frame=frame)
         r = env.view_radius
         def cell(ahead, left):
-            grid = env._get_obs()[21:].reshape(env._grid_shape)
+            grid = env._get_obs()[22:].reshape(env._grid_shape)
             return grid[ahead + r, env.view_down, left + r]   # the layer at foot height
         if frame == "agent":
             assert cell(3, 0) == 1.0                          # stone ahead
@@ -400,10 +516,10 @@ def test_neo_lava():
 # turn bins. Both jump out to the side, pass the wall in the air and land
 # back on the path.
 NEO_SOLUTIONS = {
-    1: [[1, 1, 1, 1, 0, 0, 5, 3], [1, 0, 0, 1, 0, 0, 0, 3], [1, 0, 1, 0, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 6, 3],
-        [1, 0, 0, 0, 0, 0, 1, 3], [2, 2, 0, 0, 0, 0, 0, 3], [1, 2, 0, 1, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 0, 3]],
-    2: [[1, 0, 1, 1, 0, 0, 0, 3], [1, 0, 0, 1, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 3, 3], [1, 2, 1, 1, 0, 0, 1, 3],
-        [1, 2, 0, 0, 0, 0, 2, 3], [1, 2, 0, 1, 0, 0, 4, 3], [1, 2, 0, 0, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 5, 3]],
+    1: [[1, 1, 1, 1, 0, 0, 0, 5, 3], [1, 0, 0, 1, 0, 0, 0, 0, 3], [1, 0, 1, 0, 0, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 0, 6, 3],
+        [1, 0, 0, 0, 0, 0, 0, 1, 3], [2, 2, 0, 0, 0, 0, 0, 0, 3], [1, 2, 0, 1, 0, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 0, 0, 3]],
+    2: [[1, 0, 1, 1, 0, 0, 0, 0, 3], [1, 0, 0, 1, 0, 0, 0, 6, 3], [1, 1, 1, 1, 0, 0, 0, 3, 3], [1, 2, 1, 1, 0, 0, 0, 1, 3],
+        [1, 2, 0, 0, 0, 0, 0, 2, 3], [1, 2, 0, 1, 0, 0, 0, 4, 3], [1, 2, 0, 0, 0, 0, 0, 1, 3], [1, 2, 0, 0, 0, 0, 0, 5, 3]],
 }
 
 
