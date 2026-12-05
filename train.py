@@ -4,6 +4,7 @@ import argparse
 from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 
+import run_options
 from env import MinecraftEnv
 
 # cli options for easy experimentation
@@ -28,9 +29,12 @@ args = parser.parse_args()
 
 run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
 
+# saved next to the model, so eval/replay/pretty build the same environment
+env_options = {"grid_frame": args.grid_frame, "grid": args.grid, "shaping": args.shaping}
+run_options.save(run_name, args.task, env_options)
+
 env = make_vec_env(
-    lambda: MinecraftEnv(task=args.task, grid_frame=args.grid_frame, grid=args.grid,
-                         shaping=args.shaping),
+    lambda: MinecraftEnv(task=args.task, **env_options),
     n_envs=8,
     seed=args.seed,
     monitor_dir=f"runs/{run_name}",

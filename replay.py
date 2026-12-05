@@ -27,6 +27,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from stable_baselines3 import DDPG, PPO, SAC
 
+import run_options
 from env import AIR, DIAMOND, LAVA, STONE, MinecraftEnv
 
 ALGORITHMS = {"ppo": PPO, "sac": SAC, "ddpg": DDPG}
@@ -37,9 +38,8 @@ PAUSE_TICKS = 30        # hold at the end of each episode (1.5 s)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--run", required=True, help="folder name inside runs/, e.g. ppo_parkour_seed1")
-parser.add_argument("--env", default='{"grid_frame": "agent", "grid": "front"}',
-                    help="JSON of MinecraftEnv options used in training "
-                         "(default: the ones train.py uses; '{}' for the environment's own defaults)")
+parser.add_argument("--env", help="JSON of MinecraftEnv options, to use instead of the ones saved "
+                                  "with the run ('{}' for the environment's own defaults)")
 parser.add_argument("--episodes", type=int, default=3)
 parser.add_argument("--first-seed", type=int, default=20_000, help="seed of the first layout tried")
 parser.add_argument("--include-failures", action="store_true",
@@ -109,13 +109,18 @@ class RecordingEnv(MinecraftEnv):
 
 # ------------------------------------------------------------ record episodes
 
-algo, task = args.run.split("_")[:2]
-model = ALGORITHMS[algo].load(f"runs/{args.run}/model")
-env = RecordingEnv(task=task, **json.loads(args.env))
+task, env_options = run_options.load(args.run)
+if task is None:                                    # older run: the task is in its name
+    task = args.run.split("_")[1]
+if args.env:
+    env_options = json.loads(args.env)
+algo = next((cls for name, cls in ALGORITHMS.items() if args.run.startswith(name)), PPO)
+model = algo.load(f"runs/{args.run}/model")
+env = RecordingEnv(task=task, **env_options)
 if model.observation_space.shape != env.observation_space.shape:
     raise SystemExit(
         f"This model expects observations of shape {model.observation_space.shape} but the "
-        f"environment gives {env.observation_space.shape}. Pass the options it was trained with, "
+        f"environment gives {env.observation_space.shape}. Pass --env with the options it was trained with, "
         f"e.g. --env '{{}}' for a model trained on the environment's defaults.")
 
 episodes = []           # each: {"blocks": start layout, "frames": [...], "success": bool, "seed": int}

@@ -9,10 +9,9 @@ pretty_ghosts10.mp4/.gif): one solid figure that always takes the policy's
 most likely action, and nine see-through ones that sample their actions from
 the policy, which is how it behaves during training.
 
---env must repeat the MinecraftEnv options the model was trained with,
-because the policy only makes sense on the observations it learned from. Its
-default matches train.py (grid_frame="agent", grid="front"); change it here if
-train.py changes, or pass --env '{...}' for a model trained differently.
+The environment is rebuilt from the options train.py saved with the run
+(runs/<run>/env.json), because the policy only makes sense on the observations
+it learned from. --env '{...}' uses other MinecraftEnv options instead.
 --zoom follow (the default) keeps a close camera on the player; --tile sets
 how close. --zoom path shows the part of the world the player crosses with a
 fixed camera, and --zoom full shows the whole grid.
@@ -28,6 +27,7 @@ import numpy as np
 import torch
 from stable_baselines3 import PPO
 
+import run_options
 from env import MinecraftEnv
 
 from . import assets
@@ -44,10 +44,9 @@ GOOD, BAD = (96, 220, 120), (255, 110, 96)
 parser = argparse.ArgumentParser(prog="python -m pretty")
 parser.add_argument("run_name", nargs="?", help="folder name inside runs/, e.g. ppo_parkour_seed5")
 parser.add_argument("--run", help="same as the first argument")
-parser.add_argument("--task", help="task name (default: second part of the run name)")
-parser.add_argument("--env", default='{"grid_frame": "agent", "grid": "front"}',
-                    help="JSON of MinecraftEnv options used in training "
-                         "(default: the ones train.py uses; '{}' for the environment's own defaults)")
+parser.add_argument("--task", help="task name (default: the one saved with the run)")
+parser.add_argument("--env", help="JSON of MinecraftEnv options, to use instead of the ones saved "
+                                  "with the run ('{}' for the environment's own defaults)")
 parser.add_argument("--episodes", type=int, default=3)
 parser.add_argument("--ghosts", type=int, default=1,
                     help="attempts shown together on each layout: the first takes the policy's most "
@@ -108,14 +107,16 @@ class RecordingEnv(MinecraftEnv):
 
 # ------------------------------------------------------------ record episodes
 
-task = args.task or args.run.split("_")[1]
-env_options = json.loads(args.env)
+saved_task, env_options = run_options.load(args.run)
+task = args.task or saved_task or args.run.split("_")[1]     # older runs: the task is in the name
+if args.env:
+    env_options = json.loads(args.env)
 model = PPO.load(f"runs/{args.run}/model", device="cpu")
 env = RecordingEnv(task=task, **env_options)
 if model.observation_space.shape != env.observation_space.shape:
     raise SystemExit(
         f"This model expects observations of shape {model.observation_space.shape} but the "
-        f"environment gives {env.observation_space.shape}. Pass the options it was trained with, "
+        f"environment gives {env.observation_space.shape}. Pass --env with the options it was trained with, "
         f"e.g. --env '{{}}' for a model trained on the environment's defaults.")
 
 def play(seed, deterministic):
