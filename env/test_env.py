@@ -638,6 +638,81 @@ NEO_SOLUTIONS = {
 }
 
 
+def test_chain_neo_layout():
+    kinds_seen, lengths_seen = set(), set()
+    for name in ("neos", "combo"):
+        env = MinecraftEnv(task=name, grid="front", grid_frame="agent")
+        for seed in range(150):
+            env.reset(seed=seed)
+            task = env.task
+            kinds_seen.update(task.kinds[1:])
+            assert len(task.kinds) == len(task.pads) and len(task.walls) == task.kinds.count("neo")
+            if name == "neos":
+                assert set(task.kinds[1:]) == {"neo"} and 1 <= len(task.walls) <= 2
+            for x0, x1, z0, z1, y in task.walls:
+                n = max(x1 - x0, z1 - z0) + 1
+                lengths_seen.add(n)
+                assert min(x1 - x0, z1 - z0) == 0                  # one block wide
+                assert np.all(env.blocks[x0:x1 + 1, y:y + 4, z0:z1 + 1] == STONE)     # path block and 3 of wall
+                assert y + 4 >= env.size[1] or np.all(env.blocks[x0:x1 + 1, y + 4, z0:z1 + 1] == AIR)
+                # Open on both sides: nothing within two blocks of the wall but
+                # the path it stands on (which runs on at both ends)
+                box = env.blocks[max(x0 - 2, 0):x1 + 3, y:y + 4, max(z0 - 2, 0):z1 + 3]
+                near = (box != AIR) & (box != LAVA)
+                assert near.sum() == 4 * n + 4, (seed, near.sum())
+            for k, kind in enumerate(task.kinds):
+                if kind != "neo":
+                    continue
+                x0, x1, z0, z1, y = task.pads[k]                   # the landing: 4 free blocks, level with the last platform
+                assert sorted((x1 - x0 + 1, z1 - z0 + 1)) == [1, 4] and y == task.pads[k - 1][4]
+                assert np.all(env.blocks[x0:x1 + 1, y, z0:z1 + 1] == STONE)
+                assert np.all(env.blocks[x0:x1 + 1, y + 1:y + 3, z0:z1 + 1] == AIR)
+            gx, gy, gz = env.goal
+            assert env.get_block(gx, gy, gz) == DIAMOND and env.get_block(gx, gy - 1, gz) == STONE
+    assert kinds_seen == {"jump", "neo"} and lengths_seen == {1, 2}
+
+
+def test_chain_neo_is_possible():
+    """The scripted neo solutions also clear a wall built by the chain
+    generator: same path, same run-up, so the same jump works."""
+    env = MinecraftEnv(task="neos", grid="front", grid_frame="agent")
+    done = set()
+    for seed in range(400):
+        env.reset(seed=seed)
+        task = env.task
+        x0, x1, z0, z1, y = task.walls[0]
+        n = z1 - z0 + 1
+        landing = task.pads[1]
+        if landing[0] != landing[1] or landing[2] < z0 or n in done:   # want the first neo running toward +Z
+            continue
+        env.pos = [x0 + 0.5, y + 1.0, z0 - task.RUNWAY + 0.5]      # first block of the run-up, as in NeoTask
+        env.yaw, env.vel, env.on_ground = 0.0, [0.0, RESTING_VY, 0.0], True
+        for action in NEO_SOLUTIONS[n]:
+            _, _, terminated, _, info = env.step(np.array(action))
+            if terminated:
+                break
+        assert not info["dead"] and env.waypoint_index >= 1, (seed, n, env.pos)
+        assert env.on_ground and env.pos[2] > z1 + 1               # standing on the path behind the wall
+        done.add(n)
+    assert done == {1, 2}
+
+
+def test_mix():
+    env = MinecraftEnv(task="mix", grid="front", grid_frame="agent")
+    seen = set()
+    for seed in range(60):
+        env.reset(seed=seed)
+        kinds = set(env.task.current.kinds[1:])
+        assert kinds in ({"jump"}, {"neo"})                        # an episode is all jumps or all neos
+        seen |= kinds
+        assert env.task.potential(env) == env.task.current.potential(env)
+    assert seen == {"jump", "neo"}
+    for _ in range(50):
+        _, _, terminated, truncated, _ = env.step(env.action_space.sample())
+        if terminated or truncated:
+            env.reset()
+
+
 def test_neo_is_possible():
     for neo, actions in NEO_SOLUTIONS.items():
         env, x, z0, wall0 = neo_env(neo)

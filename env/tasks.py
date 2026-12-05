@@ -376,6 +376,14 @@ class ChainTask(Task):
     landed on. The chain starts on a 3x3 pad and ends on a 3x3 pad with the
     diamond in its middle. Falling lands in the lava.
 
+    With neo above 0, some links are a neo instead of a jump: a path one block
+    wide runs on from the platform, with a wall standing on it that is too
+    tall to jump. The player has to jump out sideways, pass the wall in the
+    air and curve back onto the path. Seen from above (# path, W wall):
+
+        platform  # # # # W W # # # #
+                  run-up        landing (the next waypoint)
+
     The player is given the waypoint on the next platform as its target, and
     the one after that. Landing on a platform moves the target on; landing
     further along the chain skips the ones in between. Standing on the last
@@ -386,7 +394,7 @@ class ChainTask(Task):
     waypoint it would jump back up each time the target moved on, and the
     player would be charged for making progress.
 
-    jumps      number of jumps, or (fewest, most) to draw it per episode
+    jumps      number of links, or (fewest, most) to draw it per episode
     sizes      side lengths the middle platforms are drawn from, per side
     gap_up     widest gap for a jump that climbs one block
     gap_flat   widest gap for a level jump
@@ -397,72 +405,128 @@ class ChainTask(Task):
     skip       chance of leaving a middle waypoint out, so the player has to
                cross more than one platform to reach its target (never more
                than two left out in a row)
+    neo        chance that a link is a neo instead of a jump
+    neo_len    wall lengths a neo is drawn from, in blocks of path covered
     """
 
-    def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0):
+    RUNWAY = 4          # free path blocks before a neo's wall, and after it (as in NeoTask)
+    WALL_HEIGHT = 3
+
+    def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
+                 neo=0.0, neo_len=(1, 2)):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
+        self.neo, self.neo_len = neo, tuple(neo_len)
 
     def _layout(self, env, rng):
-        """Pick the platforms: a list of (x0, x1, z0, z1, y), ends included, y
-        the height of the block, starting with the pad. Returns None if the
-        chain leaves the world or runs into itself, so the caller tries again."""
+        """Pick the course. Boxes are (x0, x1, z0, z1, y), ends included, y the
+        height of the block. Returns None if the chain leaves the world or
+        runs into itself, so the caller tries again; otherwise a dict with
+            pads     where the player stands: the start pad, then one per link
+            kinds    "start", then "jump" or "neo" for each link
+            paths    the whole strip of each neo (run-up, under the wall, landing)
+            walls    the path blocks each wall stands on
+            diamond  the diamond's block"""
         X, Y, Z = env.size
+        top = Y - 2 if self.neo == 0 else Y - 1 - self.WALL_HEIGHT     # highest block a platform may be
         jumps = int(rng.integers(self.jumps[0], self.jumps[1] + 1))
         x0, z0 = int(rng.integers(1, X - 4)), int(rng.integers(1, Z - 4))
-        y = int(rng.integers(0, Y - 1))                      # the diamond needs one layer above the last platform
-        pads = [(x0, x0 + 2, z0, z0 + 2, y)]
+        y = int(rng.integers(0, top + 1))
+        pads, kinds, paths, walls = [(x0, x0 + 2, z0, z0 + 2, y)], ["start"], [], []
+        taken = [pads[0]]                                    # ground covered so far, one box per link
         directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
         d = directions[int(rng.integers(4))]
+
+        def touches(a, b, clear=1):                          # fewer than `clear` blocks between them, seen from above
+            return (a[0] <= b[1] + clear and b[0] <= a[1] + clear
+                    and a[2] <= b[3] + clear and b[2] <= a[3] + clear)
+
         for k in range(1, jumps + 1):
             if self.turns and k > 1 and rng.random() < 0.5:
                 d = [(d[1], d[0]), (-d[1], -d[0])][int(rng.integers(2))]   # turn left or right
-            rises = [r for r in (-1, 0, 1) if 0 <= y + r <= Y - 2]
-            rise = rises[int(rng.integers(len(rises)))]
-            gap = int(rng.integers(1, self.max_gap[rise] + 1))
-            y += rise
-            if k == jumps:
-                length = width = 3
-            else:
-                length = self.sizes[int(rng.integers(len(self.sizes)))]    # along the jump
-                width = self.sizes[int(rng.integers(len(self.sizes)))]     # across it
+            last = k == jumps
             px0, px1, pz0, pz1, _ = pads[-1]
-            along = (px0, px1) if d[0] else (pz0, pz1)       # previous extent along the jump
+            along = (px0, px1) if d[0] else (pz0, pz1)       # previous extent along the way we are going
             across = (pz0, pz1) if d[0] else (px0, px1)      # and sideways to it
-            if d[0] + d[1] > 0:
-                a0 = along[1] + gap + 1
-                a1 = a0 + length - 1
+            forward = d[0] + d[1] > 0
+
+            if self.neo > 0 and rng.random() < self.neo:
+                # A path joined straight onto the previous platform: run-up, wall, landing
+                n = self.neo_len[int(rng.integers(len(self.neo_len)))]
+                c = across[0] + int(rng.integers(across[1] - across[0] + 1))
+                count = self.RUNWAY + n + self.RUNWAY + (1 if last else 0)      # the diamond gets its own block
+                cells = [along[1] + 1 + i if forward else along[0] - 1 - i for i in range(count)]
+
+                def span(part):
+                    return (min(part), max(part), c, c, y) if d[0] else (c, c, min(part), max(part), y)
+
+                ground = span(cells)
+                wall = span(cells[self.RUNWAY:self.RUNWAY + n])
+                pad = span(cells[self.RUNWAY + n:2 * self.RUNWAY + n])
+                diamond = span(cells[-1:])
+                diamond = (diamond[0], y + 1, diamond[2])
+                kind, joined = "neo", True
             else:
-                a1 = along[0] - gap - 1
-                a0 = a1 - length + 1
-            spare = (across[1] - across[0] + 1) - width      # slide sideways, keeping the two in line
-            shift = int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
-            c0 = across[0] + shift
-            c1 = c0 + width - 1
-            pad = (a0, a1, c0, c1, y) if d[0] else (c0, c1, a0, a1, y)
-            if not (1 <= pad[0] and pad[1] <= X - 2 and 1 <= pad[2] and pad[3] <= Z - 2):
+                rises = [r for r in (-1, 0, 1) if 0 <= y + r <= top]
+                rise = rises[int(rng.integers(len(rises)))]
+                gap = int(rng.integers(1, self.max_gap[rise] + 1))
+                y += rise
+                if last:
+                    length = width = 3
+                else:
+                    length = self.sizes[int(rng.integers(len(self.sizes)))]    # along the jump
+                    width = self.sizes[int(rng.integers(len(self.sizes)))]     # across it
+                if forward:
+                    a0 = along[1] + gap + 1
+                    a1 = a0 + length - 1
+                else:
+                    a1 = along[0] - gap - 1
+                    a0 = a1 - length + 1
+                spare = (across[1] - across[0] + 1) - width      # slide sideways, keeping the two in line
+                shift = int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
+                c0 = across[0] + shift
+                c1 = c0 + width - 1
+                ground = pad = (a0, a1, c0, c1, y) if d[0] else (c0, c1, a0, a1, y)
+                diamond = (pad[0] + 1, y + 1, pad[2] + 1)
+                kind, joined, wall = "jump", False, None
+
+            if not (1 <= ground[0] and ground[1] <= X - 2 and 1 <= ground[2] and ground[3] <= Z - 2):
                 return None
-            for qx0, qx1, qz0, qz1, _ in pads:               # at least one block clear of every other platform
-                if pad[0] <= qx1 + 1 and qx0 <= pad[1] + 1 and pad[2] <= qz1 + 1 and qz0 <= pad[3] + 1:
+            # At least one block clear of everything else. A neo's path joins
+            # the platform it starts from, but nothing may come within two
+            # blocks of a wall: the way round it has to be over open lava.
+            for i, other in enumerate(taken):
+                if touches(ground, other) and not (joined and i == len(taken) - 1):
                     return None
+            if any(touches(ground, w, clear=2) for w in walls):
+                return None
+            if wall is not None and any(touches(wall, other, clear=2) for other in taken):
+                return None
             pads.append(pad)
-        return pads
+            kinds.append(kind)
+            taken.append(ground)
+            if kind == "neo":
+                paths.append(ground)
+                walls.append(wall)
+        return {"pads": pads, "kinds": kinds, "paths": paths, "walls": walls, "diamond": diamond}
 
     def build(self, env, rng):
         X, _, Z = env.size
-        pads = None
-        while pads is None:
-            pads = self._layout(env, rng)
-        self.pads = pads
+        course = None
+        while course is None:
+            course = self._layout(env, rng)
+        pads = self.pads = course["pads"]
+        self.kinds, self.walls = course["kinds"], course["walls"]
 
         env.fill(0, X, 0, 1, 0, Z, LAVA)
-        for x0, x1, z0, z1, y in pads:
+        for x0, x1, z0, z1, y in pads + course["paths"]:
             env.fill(x0, x1 + 1, y, y + 1, z0, z1 + 1, STONE)
-        x0, _, z0, _, y = pads[-1]
-        env.blocks[x0 + 1, y + 1, z0 + 1] = DIAMOND
-        env.goal = (x0 + 1, y + 1, z0 + 1)
+        for x0, x1, z0, z1, y in self.walls:
+            env.fill(x0, x1 + 1, y + 1, y + 1 + self.WALL_HEIGHT, z0, z1 + 1, STONE)
+        env.blocks[course["diamond"]] = DIAMOND
+        env.goal = course["diamond"]
         x0, _, z0, _, y = pads[0]
         env.pos = [x0 + 1.5, y + 1.0, z0 + 1.5]
         env.yaw = float(rng.uniform(-180, 180))
@@ -505,9 +569,42 @@ class ChainTask(Task):
         return env.waypoint_index >= len(env.waypoints)
 
 
+class MixTask(Task):
+    """Each episode is one of several tasks, drawn at random. The player is
+    not told which one it got; it has to tell from what it sees.
+
+    tasks    names from TASKS
+    weights  chance of each, in the same order (default: equal)
+    """
+
+    def __init__(self, tasks=("chain", "neos"), weights=None):
+        self.tasks = [make_task(name) for name in tasks]
+        self.weights = weights
+        self.current = self.tasks[0]
+
+    def build(self, env, rng):
+        self.current = self.tasks[int(rng.choice(len(self.tasks), p=self.weights))]
+        self.current.build(env, rng)
+
+    def potential(self, env):
+        return self.current.potential(env)
+
+    def finished(self, env):
+        return self.current.finished(env)
+
+    def update(self, env):
+        self.current.update(env)
+
+    def outcome(self, env):
+        return self.current.outcome(env)
+
+
 TASKS = {
     "reach": ReachTask, "jump": JumpTask, "mine": MineTask, "parkour": ParkourTask, "climb": ClimbTask,
     "chain": ChainTask,
+    "neos": partial(ChainTask, jumps=(1, 2), neo=1.0),      # neos only: one or two walls in a row
+    "mix": partial(MixTask, ("chain", "neos")),             # an episode of one or the other
+    "combo": partial(ChainTask, neo=0.3),                   # jumps and neos in one course
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
