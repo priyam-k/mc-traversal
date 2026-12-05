@@ -14,6 +14,9 @@ parser.add_argument("--task", default="reach")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--steps", type=int, default=100_000)
 parser.add_argument("--name", type=str, default=None)
+parser.add_argument("--init", type=str, default=None,
+                    help="start from the saved model of this run (a warm start, or to carry on "
+                         "training) instead of a new one; its environment options are reused")
 # experiment options
 parser.add_argument("--grid-frame", choices=["agent", "world"], default="agent",
                     help="block grid turned to face the way the agent faces, or fixed to the world axes")
@@ -31,7 +34,10 @@ run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.nam
 
 # saved next to the model, so eval/replay/pretty build the same environment
 env_options = {"grid_frame": args.grid_frame, "grid": args.grid, "shaping": args.shaping}
-run_options.save(run_name, args.task, env_options)
+if args.init:
+    # the loaded policy only makes sense on the observations it learned from
+    _, env_options = run_options.load(args.init)
+run_options.save(run_name, args.task, env_options, init=args.init)
 
 env = make_vec_env(
     lambda: MinecraftEnv(task=args.task, **env_options),
@@ -41,8 +47,13 @@ env = make_vec_env(
     monitor_kwargs={"info_keywords": ("is_success",)},
 )
 
-model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
-            clip_range=args.clip_range)
+if args.init:
+    model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1,
+                     ent_coef=args.ent_coef, clip_range=args.clip_range)
+    model.set_random_seed(args.seed)
+else:
+    model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
+                clip_range=args.clip_range)
 
 model.learn(total_timesteps=args.steps)
 model.save(f"runs/{run_name}/model")

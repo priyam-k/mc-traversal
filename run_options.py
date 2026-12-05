@@ -15,10 +15,14 @@ def _path(run):
     return Path("runs") / run / "env.json"
 
 
-def save(run, task, env_options):
+def save(run, task, env_options, init=None):
+    """init: the run this one started from, if any (kept as a record)."""
     path = _path(run)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"task": task, "env": env_options}, indent=2) + "\n")
+    saved = {"task": task, "env": env_options}
+    if init:
+        saved["init"] = init
+    path.write_text(json.dumps(saved, indent=2) + "\n")
 
 
 def load(run):
