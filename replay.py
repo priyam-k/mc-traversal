@@ -32,10 +32,14 @@ from env import AIR, DIAMOND, LAVA, STONE, MinecraftEnv
 ALGORITHMS = {"ppo": PPO, "sac": SAC, "ddpg": DDPG}
 BLOCK_NAMES = {AIR: "air", STONE: "stone", DIAMOND: "diamond_block", LAVA: "lava"}
 WALK_RED, SPRINT_BLUE, WHITE, PANEL = (220, 40, 40), (37, 125, 224), (255, 255, 255), (20, 20, 30)
+SNEAK_AMBER = (255, 190, 80)
 PAUSE_TICKS = 30        # hold at the end of each episode (1.5 s)
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--run", required=True, help="folder name inside runs/, e.g. ppo_parkour_seed1")
+parser.add_argument("--env", default='{"grid_frame": "agent", "grid": "front"}',
+                    help="JSON of MinecraftEnv options used in training "
+                         "(default: the ones train.py uses; '{}' for the environment's own defaults)")
 parser.add_argument("--episodes", type=int, default=3)
 parser.add_argument("--first-seed", type=int, default=20_000, help="seed of the first layout tried")
 parser.add_argument("--include-failures", action="store_true",
@@ -84,7 +88,8 @@ class RecordingEnv(MinecraftEnv):
         draw.line([x, z, x - np.sin(yaw) * scale, z + np.cos(yaw) * scale], fill=WHITE, width=3)
 
         for row, (label, active, color) in enumerate(
-                [("SPRINT", self.sprinting, SPRINT_BLUE), ("JUMP", airborne, WHITE)]):
+                [("SPRINT", self.sprinting, SPRINT_BLUE), ("SNEAK", self.sneaking, SNEAK_AMBER),
+                 ("JUMP", airborne, WHITE)]):
             top = 8 + row * 24
             draw.rectangle([8, top, 78, top + 18], fill=color if active else PANEL,
                            outline=color, width=2)
@@ -106,7 +111,12 @@ class RecordingEnv(MinecraftEnv):
 
 algo, task = args.run.split("_")[:2]
 model = ALGORITHMS[algo].load(f"runs/{args.run}/model")
-env = RecordingEnv(task=task)
+env = RecordingEnv(task=task, **json.loads(args.env))
+if model.observation_space.shape != env.observation_space.shape:
+    raise SystemExit(
+        f"This model expects observations of shape {model.observation_space.shape} but the "
+        f"environment gives {env.observation_space.shape}. Pass the options it was trained with, "
+        f"e.g. --env '{{}}' for a model trained on the environment's defaults.")
 
 episodes = []           # each: {"blocks": start layout, "frames": [...], "success": bool, "seed": int}
 seed = args.first_seed
