@@ -19,7 +19,7 @@ import math
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
-from env.mc_env import AIR, DIAMOND, EYE_HEIGHT, LAVA, STONE
+from env.mc_env import AIR, DIAMOND, EYE_HEIGHT, LAVA, SNEAK_EYE_HEIGHT, STONE
 
 SKY_TOP, SKY_BOTTOM = (112, 164, 252), (198, 224, 255)
 FACING_LINE = (40, 70, 255)                 # the blue line of the game's hitbox view
@@ -358,6 +358,6 @@ class IsoRenderer:
         draw = ImageDraw.Draw(image)
         yaw, pitch = math.radians(state["yaw"]), math.radians(state["pitch"])
         look = (-math.sin(yaw) * math.cos(pitch), -math.sin(pitch), math.cos(yaw) * math.cos(pitch))
-        eye = (px, py + EYE_HEIGHT, pz)
+        eye = (px, py + (SNEAK_EYE_HEIGHT if state.get("sneaking") else EYE_HEIGHT), pz)
         tip = tuple(eye[i] + 2.0 * look[i] for i in range(3))
         draw.line([self.project(*eye), self.project(*tip)], fill=FACING_LINE, width=max(2, self.hw // 10))

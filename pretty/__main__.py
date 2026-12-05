@@ -38,7 +38,8 @@ FPS = 20                # one frame per game tick
 PAUSE_TICKS = 30        # hold at the end of each episode
 GHOST_OPACITY = 0.55    # how solid the sampled attempts look
 FADE_TICKS = 12         # how long a failed attempt takes to fade out
-SPRINT, JUMP, GOOD, BAD = (86, 156, 255), (255, 255, 255), (96, 220, 120), (255, 110, 96)
+SPRINT, SNEAK, JUMP = (86, 156, 255), (255, 190, 80), (255, 255, 255)
+GOOD, BAD = (96, 220, 120), (255, 110, 96)
 
 parser = argparse.ArgumentParser(prog="python -m pretty")
 parser.add_argument("run_name", nargs="?", help="folder name inside runs/, e.g. ppo_parkour_seed5")
@@ -90,6 +91,7 @@ class RecordingEnv(MinecraftEnv):
     def _capture(self):
         self.frames.append({"pos": tuple(self.pos), "yaw": self.yaw, "pitch": self.pitch,
                             "on_ground": self.on_ground, "sprinting": self.sprinting,
+                            "sneaking": self.sneaking,
                             "changes": self._changes})
         self._changes = []
 
@@ -252,7 +254,8 @@ for number, episode in enumerate(episodes, start=1):
 
         if len(attempts) == 1:
             state = players[0][0]
-            labels = [title, ("SPRINT", state["sprinting"], SPRINT), ("JUMP", not state["on_ground"], JUMP)]
+            labels = [title, ("SPRINT", state["sprinting"], SPRINT), ("SNEAK", state["sneaking"], SNEAK),
+                      ("JUMP", not state["on_ground"], JUMP)]
             if tick == longest - 1:
                 labels.append(("REACHED GOAL", True, GOOD) if attempts[0]["success"] else ("FAILED", True, BAD))
         else:

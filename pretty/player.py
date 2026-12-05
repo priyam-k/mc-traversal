@@ -13,6 +13,9 @@ Animation follows how the game moves its player model:
   - The body does not follow small head turns. While moving it turns toward
     the direction of travel, and it is dragged along whenever the head gets
     more than 75 degrees away from it (50 when standing still).
+  - Sneaking uses the game's crouch: the body leans forward 0.5 radians from
+    the neck, the shoulders drop 3.2 pixels and the head 4.2, the arms hang
+    back 0.4 radians and the legs slide 4 pixels back.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ class Animator:
         self.body_yaw = state["yaw"]
         self.phase = 0.0            # position in the walk cycle
         self.amount = 0.0           # 0 standing, 1 full swing
+        self.crouch = 0.0           # 0 standing, 1 fully crouched
         self.last = state["pos"]
 
     def update(self, state):
@@ -55,6 +59,7 @@ class Animator:
 
         self.amount += (min(distance * 4.0, 1.0) - self.amount) * 0.4
         self.phase += self.amount
+        self.crouch += ((1.0 if state.get("sneaking") else 0.0) - self.crouch) * 0.5
 
         moving = distance > 0.02
         if moving:                                           # turn toward the direction of travel
@@ -72,6 +77,7 @@ class Animator:
             "head_pitch": state["pitch"],
             "leg": 1.4 * swing * self.amount,                # radians; right leg +, left leg -
             "arm": 1.0 * swing * self.amount,                # right arm -, left arm +
+            "crouch": self.crouch,
         }
 
 
@@ -94,56 +100,77 @@ def _rotate_y(points, angle):
     return out
 
 
+def _shift(points, dy=0.0, dz=0.0):
+    out = points.copy()
+    out[:, 1] += dy
+    out[:, 2] += dz
+    return out
+
+
+def _part_moves(pose):
+    """How each body part is moved from the standing figure into this pose:
+    a function per part that takes corner points and returns the moved ones."""
+    leg, arm, crouch = pose["leg"], pose["arm"], pose.get("crouch", 0.0)
+    head_yaw, head_pitch = math.radians(pose["head_yaw"]), math.radians(pose["head_pitch"])
+    drop = 3.2 * crouch * PX            # shoulders and body come down
+    back = 4.0 * crouch * PX            # legs slide back under the leaning body
+
+    def leg_move(angle):
+        return lambda pts: _rotate_x(_shift(pts, dz=-back), angle, 12 * PX, -back)
+
+    def arm_move(angle):
+        return lambda pts: _rotate_x(_shift(pts, dy=-drop), angle + 0.4 * crouch, 22 * PX - drop)
+
+    return {
+        "leg_r": leg_move(leg), "leg_l": leg_move(-leg),
+        "arm_r": arm_move(-arm), "arm_l": arm_move(arm),
+        "body": lambda pts: _rotate_x(_shift(pts, dy=-drop), 0.5 * crouch, 24 * PX - drop),
+        "head": lambda pts: _shift(_rotate_y(_rotate_x(pts, head_pitch, 24 * PX), head_yaw),
+                                   dy=-4.2 * crouch * PX),
+    }
+
+
 def _boxes(pose):
     """Every box of the figure as (part, layer, colour, corner points), in the
     figure's own frame: x to its left, y up, z forward, feet at the origin.
     Sizes are in model pixels."""
-    leg, arm = pose["leg"], pose["arm"]
-    head_yaw, head_pitch = math.radians(pose["head_yaw"]), math.radians(pose["head_pitch"])
-
-    def limb(angle, pivot_y):
-        return lambda pts: _rotate_x(pts, angle, pivot_y * PX)
-
-    def head(pts):
-        return _rotate_y(_rotate_x(pts, head_pitch, 24 * PX), head_yaw)
-
-    still = lambda pts: pts
+    moves = _part_moves(pose)
     spec = [
-        # part, layer, colour, (x0, x1), (y0, y1), (z0, z1), transform
-        ("leg_r", 0, PANTS, (-4, 0), (2.5, 12), (-2, 2), limb(leg, 12)),
-        ("leg_r", 0, SHOES, (-4, 0), (0, 2.5), (-2, 2), limb(leg, 12)),
-        ("leg_l", 0, PANTS, (0, 4), (2.5, 12), (-2, 2), limb(-leg, 12)),
-        ("leg_l", 0, SHOES, (0, 4), (0, 2.5), (-2, 2), limb(-leg, 12)),
-        ("body", 0, SHIRT, (-4, 4), (12, 24), (-2, 2), still),
-        ("arm_r", 0, SHIRT, (-8, -4), (20, 24), (-2, 2), limb(-arm, 22)),
-        ("arm_r", 0, SKIN, (-8, -4), (12, 20), (-2, 2), limb(-arm, 22)),
-        ("arm_l", 0, SHIRT, (4, 8), (20, 24), (-2, 2), limb(arm, 22)),
-        ("arm_l", 0, SKIN, (4, 8), (12, 20), (-2, 2), limb(arm, 22)),
-        ("head", 0, SKIN, (-4, 4), (24, 32), (-4, 4), head),
-        ("head", 1, HAIR, (-4.2, 4.2), (29.6, 32.3), (-4.2, 4.2), head),          # top of the hair
-        ("head", 1, HAIR, (-4.2, 4.2), (25.5, 29.6), (-4.2, -2.6), head),         # back of the hair
-        ("head", 2, EYE_WHITE, (-3, -1), (27, 28.2), (4, 4.08), head),
-        ("head", 2, EYE_WHITE, (1, 3), (27, 28.2), (4, 4.08), head),
-        ("head", 3, EYE_PUPIL, (-2, -1), (27, 28.2), (4.08, 4.14), head),
-        ("head", 3, EYE_PUPIL, (1, 2), (27, 28.2), (4.08, 4.14), head),
-        ("head", 2, SKIN_SHADE, (-1.2, 1.2), (25.3, 26.0), (4, 4.08), head),      # mouth
+        # part, layer, colour, (x0, x1), (y0, y1), (z0, z1)
+        ("leg_r", 0, PANTS, (-4, 0), (2.5, 12), (-2, 2)),
+        ("leg_r", 0, SHOES, (-4, 0), (0, 2.5), (-2, 2)),
+        ("leg_l", 0, PANTS, (0, 4), (2.5, 12), (-2, 2)),
+        ("leg_l", 0, SHOES, (0, 4), (0, 2.5), (-2, 2)),
+        ("body", 0, SHIRT, (-4, 4), (12, 24), (-2, 2)),
+        ("arm_r", 0, SHIRT, (-8, -4), (20, 24), (-2, 2)),
+        ("arm_r", 0, SKIN, (-8, -4), (12, 20), (-2, 2)),
+        ("arm_l", 0, SHIRT, (4, 8), (20, 24), (-2, 2)),
+        ("arm_l", 0, SKIN, (4, 8), (12, 20), (-2, 2)),
+        ("head", 0, SKIN, (-4, 4), (24, 32), (-4, 4)),
+        ("head", 1, HAIR, (-4.2, 4.2), (29.6, 32.3), (-4.2, 4.2)),          # top of the hair
+        ("head", 1, HAIR, (-4.2, 4.2), (25.5, 29.6), (-4.2, -2.6)),         # back of the hair
+        ("head", 2, EYE_WHITE, (-3, -1), (27, 28.2), (4, 4.08)),
+        ("head", 2, EYE_WHITE, (1, 3), (27, 28.2), (4, 4.08)),
+        ("head", 3, EYE_PUPIL, (-2, -1), (27, 28.2), (4.08, 4.14)),
+        ("head", 3, EYE_PUPIL, (1, 2), (27, 28.2), (4.08, 4.14)),
+        ("head", 2, SKIN_SHADE, (-1.2, 1.2), (25.3, 26.0), (4, 4.08)),      # mouth
     ]
     boxes = []
-    for part, layer, colour, xs, ys, zs, transform in spec:
+    for part, layer, colour, xs, ys, zs in spec:
         pts = np.array([[xs[i], ys[j], zs[k]] for i, j, k in CORNERS], dtype=float) * PX
-        boxes.append((part, layer, colour, transform(pts)))
+        boxes.append((part, layer, colour, moves[part](pts)))
     return boxes
 
 
 # The same figure, textured from a 64x64 player skin. Each box:
-# part, (u, v) of its block in the skin, (x0, y0, z0) corner, (w, h, d) size, pivot
+# part, (u, v) of its block in the skin, (x0, y0, z0) corner, (w, h, d) size
 SKIN_PARTS = [
-    ("leg_r", (0, 16), (-4, 0, -2), (4, 12, 4), "leg_r"),
-    ("leg_l", (16, 48), (0, 0, -2), (4, 12, 4), "leg_l"),
-    ("body", (16, 16), (-4, 12, -2), (8, 12, 4), None),
-    ("arm_r", (40, 16), (-8, 12, -2), (4, 12, 4), "arm_r"),
-    ("arm_l", (32, 48), (4, 12, -2), (4, 12, 4), "arm_l"),
-    ("head", (0, 0), (-4, 24, -4), (8, 8, 8), "head"),
+    ("leg_r", (0, 16), (-4, 0, -2), (4, 12, 4)),
+    ("leg_l", (16, 48), (0, 0, -2), (4, 12, 4)),
+    ("body", (16, 16), (-4, 12, -2), (8, 12, 4)),
+    ("arm_r", (40, 16), (-8, 12, -2), (4, 12, 4)),
+    ("arm_l", (32, 48), (4, 12, -2), (4, 12, 4)),
+    ("head", (0, 0), (-4, 24, -4), (8, 8, 8)),
 ]
 
 
@@ -151,16 +178,9 @@ def _skin_faces(pose):
     """Every face of the skinned figure as (part, rectangle in the skin,
     four corners in the figure's frame). The corners go top-left, top-right,
     bottom-right, bottom-left of the skin rectangle."""
-    leg, arm = pose["leg"], pose["arm"]
-    head_yaw, head_pitch = math.radians(pose["head_yaw"]), math.radians(pose["head_pitch"])
-    moves = {
-        "leg_r": lambda p: _rotate_x(p, leg, 12 * PX), "leg_l": lambda p: _rotate_x(p, -leg, 12 * PX),
-        "arm_r": lambda p: _rotate_x(p, -arm, 22 * PX), "arm_l": lambda p: _rotate_x(p, arm, 22 * PX),
-        "head": lambda p: _rotate_y(_rotate_x(p, head_pitch, 24 * PX), head_yaw),
-        None: lambda p: p,
-    }
+    moves = _part_moves(pose)
     faces = []
-    for part, (u, v), (x0, y0, z0), (w, h, d), pivot in SKIN_PARTS:
+    for part, (u, v), (x0, y0, z0), (w, h, d) in SKIN_PARTS:
         x1, y1, z1 = x0 + w, y0 + h, z0 + d
         sides = [
             # skin rectangle, then the corners its top-left, top-right and bottom-left map to
@@ -174,7 +194,7 @@ def _skin_faces(pose):
         for box, p00, p10, p01 in sides:
             p00, p10, p01 = (np.array(p, dtype=float) for p in (p00, p10, p01))
             corners = np.array([p00, p10, p10 + p01 - p00, p01]) * PX
-            faces.append((part, box, moves[pivot](corners)))
+            faces.append((part, box, moves[part](corners)))
     return faces
 
 
