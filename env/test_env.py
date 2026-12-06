@@ -939,6 +939,26 @@ def test_diagonal_layout():
         for a, b in zip(pads, pads[1:]):
             jump = jump_between(a, b, env.task.max_gap)
             assert jump and jump["overlap"] == 0 and jump["reach"] <= env.task.max_gap[jump["rise"]] + CORNER
+    # With stacks: each is two blocks on a block level with its take-off platform, touching it
+    # on the side the landing is on, and nowhere near anything else
+    env = chain_env(diag=1.0, stack=1.0)
+    seen = 0
+    for seed in range(40):
+        env.reset(seed=seed)
+        pads = env.task.pads
+        for (x, y, z), k in env.task.stacks:
+            a, b = pads[k - 1], pads[k]
+            jump = jump_between(a, b, env.task.max_gap)
+            assert jump["gap"] > jump["side"] >= 1 and y == a[4]
+            assert np.all(env.blocks[x, y:y + 3, z] == STONE) and (y + 3 >= env.size[1] or env.blocks[x, y + 3, z] == AIR)
+            beside_x, beside_z = a[0] - 1 <= x <= a[1] + 1, a[2] - 1 <= z <= a[3] + 1
+            assert beside_x and beside_z and not (a[0] <= x <= a[1] and a[2] <= z <= a[3])
+            assert min(abs(x - b[0]), abs(x - b[1])) <= jump["gap"] + 1 and min(abs(z - b[2]), abs(z - b[3])) <= jump["gap"] + 1
+            for j, other in enumerate(pads):
+                if j not in (k - 1, k):
+                    assert not (other[0] - 1 <= x <= other[1] + 1 and other[2] - 1 <= z <= other[3] + 1)
+            seen += 1
+    assert seen > 20
     env = chain_env()                                        # without it, every jump is a straight one as before
     for seed in range(40):
         env.reset(seed=seed)
@@ -955,14 +975,16 @@ def test_diagonal_jumps_are_possible():
     X, _, Z = env.size
     max_gap = env.task.max_gap
 
-    def lands(gap, side, rise, start_in, run):
+    def lands(gap, side, rise, start_in, run, stack=False, aim=(0.0, 0.0)):
         env.blocks[:] = AIR
         env.fill(0, X, 0, 1, 0, Z, LAVA)
         bx, by, bz = 8 + 1 + gap, 2 + rise, 8 + 1 + side
         env.blocks[8, 2, 8] = env.blocks[bx, by, bz] = STONE
+        if stack:                                            # beside the take-off, on the landing's side
+            env.fill(8, 9, 2, 3 + env.task.STACK_HEIGHT, 9, 10, STONE)
         x = z = 8 + start_in
         env.set_player_state({"pos": [x, 3.0, z], "vel": [0.0, RESTING_VY, 0.0], "pitch": 0.0,
-                              "yaw": math.degrees(math.atan2(-(bx + 0.5 - x), bz + 0.5 - z)),
+                              "yaw": math.degrees(math.atan2(-(bx + 0.5 + aim[0] - x), bz + 0.5 + aim[1] - z)),
                               "on_ground": True, "sprinting": False, "sneaking": False, "height": 1.8,
                               "fall_distance": 0.0, "hit_wall": False, "jump_delay": 0})
         for t in range(run + 60):
@@ -975,7 +997,7 @@ def test_diagonal_jumps_are_possible():
         return (env.on_ground and abs(env.pos[1] - (by + 1)) < 1e-3
                 and bx - 0.3 < env.pos[0] < bx + 1.3 and bz - 0.3 < env.pos[2] < bz + 1.3)
 
-    checked = 0
+    checked = stacked = 0
     for rise in (-1, 0, 1):
         for gap in range(1, 4):
             for side in range(gap + 1):
@@ -986,7 +1008,13 @@ def test_diagonal_jumps_are_possible():
                 runs = {run for run in range(14) for start_in in (-0.25, 0.0, 0.25) if lands(gap, side, rise, start_in, run)}
                 assert any({run, run + 1, run + 2} <= runs for run in runs), (rise, gap, side, sorted(runs))
                 checked += 1
-    assert checked == 18                                     # 4 going up, 7 level, 7 going down
+                if gap > side >= 1:                          # the ones that may get a stack: still possible with it
+                    runs = {run for run in range(14) for start_in in (-0.25, 0.0, 0.25)
+                            for aim in ((0.0, 0.0), (0.3, 0.0), (-0.3, 0.0), (0.0, 0.3), (0.0, -0.3))
+                            if lands(gap, side, rise, start_in, run, stack=True, aim=aim)}
+                    assert any({run, run + 1, run + 2} <= runs for run in runs), ("stack", rise, gap, side, sorted(runs))
+                    stacked += 1
+    assert checked == 18 and stacked == 5                    # 4 going up, 7 level, 7 going down
 
 
 def fewest_moves(task, at):

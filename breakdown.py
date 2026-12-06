@@ -61,7 +61,11 @@ def link_groups(course, i):
     rise = b[4] - a[4]
     gap = max(b[0] - a[1], a[0] - b[1], b[2] - a[3], a[2] - b[3]) - 1
     size = "3x3" if k == len(pads) - 1 else "x".join(map(str, sorted((b[1] - b[0] + 1, b[3] - b[2] + 1))))
-    return [("kind", "jump"), ("jump, rise and gap", f"{rise:+d}, {gap}"), ("jump, landing", size)]
+    sx, sz = max(b[0] - a[1], a[0] - b[1]) - 1, max(b[2] - a[3], a[2] - b[3]) - 1
+    shape = "straight" if min(sx, sz) < 0 else "diagonal"
+    if any(link == k for _, link in getattr(course, "stacks", ())):
+        shape = "diagonal past a stack"
+    return [("kind", "jump"), ("jump, rise and gap", f"{rise:+d}, {gap}"), ("jump, landing", size), ("jump, shape", shape)]
 
 
 def retry(env, i, deterministic):
