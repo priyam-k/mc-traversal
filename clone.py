@@ -6,17 +6,18 @@ learned, however close the reward is: the backward curriculum stalled on
 exactly that. This adds the missing hint. Between PPO updates it takes a few
 gradient steps on a second loss, the behaviour-cloning loss
     -log (chance the policy gives the demo's keys, in the demo's states)
-on the points of the demo at and before the curriculum's frontier, and the few
-just after it (window). Points further behind the frontier are left to PPO
-alone, so there it keeps whatever way of its own it has found. When the
-frontier reaches the start of the demo and holds there, the term is switched
-off.
+on every point of the demo, for as long as the curriculum is still moving.
+When the frontier reaches the start of the demo and holds there, the term is
+switched off and PPO carries on alone.
 
-The window is there because neighbouring points can look almost alike and
-call for different keys: at the setup spot the demo waits one decision, then
-goes, and the two states differ only by a small leftover slide. Cloned on the
-wait alone, the policy learned to wait in both and stood there until the time
-limit. Cloned on both, it has to tell them apart.
+A narrower version was tried first: clone only the points the frontier has
+not passed, and leave the rest to PPO. It failed at the setup spot, where the
+demo waits one decision and then goes, from two states that differ only by a
+small leftover slide. As soon as the "go" was no longer cloned and the "wait"
+still was, the policy learned to wait in both and stood there until the time
+limit. Keeping a few points after the frontier (window) only moved the stall
+that many points earlier. Cloned on the whole run, the two always pull
+against each other and the policy has to tell them apart.
 
 The steps are taken right before each round of experience is collected, not in
 the same step as PPO's loss. PPO compares the policy after an update with the
@@ -35,11 +36,12 @@ class CloneDemo(BaseCallback):
     """curriculum   the BackwardCurriculum callback, for where the frontier is
     env_options  the training env's options, so the observations match
     steps        gradient steps before each round (PPO itself takes 2,560 per round)
-    window       points just after the frontier that are still cloned
+    window       None: clone the whole demo. A number: only the points up to that
+                 many after the frontier (kept for comparison; it stalls)
     batch, lr    size of each step's batch, and its learning rate
     variants     courses each demo point is seen on (direction, side, height, pad)"""
 
-    def __init__(self, curriculum, env_options, steps=100, window=4, batch=256, lr=3e-4, variants=100):
+    def __init__(self, curriculum, env_options, steps=100, window=None, batch=256, lr=3e-4, variants=100):
         super().__init__()
         self.curriculum, self.steps, self.window, self.batch, self.lr = curriculum, steps, window, batch, lr
         env = MinecraftEnv(task="neo3back", **env_options)
@@ -70,7 +72,7 @@ class CloneDemo(BaseCallback):
         frontier = min(self.curriculum.index, len(self.obs) - 1)
         if self.curriculum.done or self.steps == 0:
             return
-        last = min(frontier + self.window, len(self.obs) - 1)
+        last = len(self.obs) - 1 if self.window is None else min(frontier + self.window, len(self.obs) - 1)
         for _ in range(self.steps):
             loss = -self._log_prob(self.rng.integers(0, last + 1, size=self.batch)).mean()
             self.optimizer.zero_grad()

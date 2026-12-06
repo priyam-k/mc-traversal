@@ -53,10 +53,10 @@ parser.add_argument("--back-start", type=int, default=None,
                     help="point of the demo to begin at (default: its end); to carry on a run, give the "
                          "last demo_start in its curriculum.csv")
 parser.add_argument("--clone-steps", type=int, default=0,
-                    help="gradient steps of the cloning term before each round: toward the demo's keys, at and "
-                         "before the frontier (see clone.py). 0 is off; PPO takes 2,560 steps a round")
-parser.add_argument("--clone-window", type=int, default=4,
-                    help="demo points just after the frontier that are still cloned")
+                    help="gradient steps of the cloning term before each round: toward the demo's keys, until the "
+                         "curriculum reaches the demo's start (see clone.py). 0 is off; PPO takes 2,560 steps a round")
+parser.add_argument("--clone-window", type=int, default=None,
+                    help="clone only the demo points up to this many after the frontier (default: the whole demo)")
 args = parser.parse_args()
 
 run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
