@@ -931,6 +931,79 @@ def test_neo_is_possible():
         assert off_path and env.on_ground and env.pos[2] > wall0 + neo    # went around, standing behind it
 
 
+def fewest_moves(task, at):
+    """A router for the tests: the route with the fewest moves."""
+    back, queue = {at: None}, [at]
+    for a in queue:
+        for b in task.edges[a]:
+            if b not in back:
+                back[b] = a
+                queue.append(b)
+    if task.goal_node not in back:
+        return None
+    route = [task.goal_node]
+    while back[route[-1]] is not None:
+        route.append(back[route[-1]])
+    return route[::-1]
+
+
+def test_sprawl_layout():
+    env = MinecraftEnv(task="sprawl", grid="front", grid_frame="agent")
+    choices = neos = 0
+    for seed in range(150):
+        env.reset(seed=seed)
+        task = env.task
+        nodes, edges = task.nodes, task.edges
+        # the spine is a route of real moves from the start pad to the pad with the diamond
+        assert task.spine[0] == 0 and task.spine[-1] == task.goal_node and task.route == task.spine
+        assert all(b in edges[a] for a, b in zip(task.spine, task.spine[1:]))
+        gx, gy, gz = env.goal
+        x0, x1, z0, z1, y = nodes[task.goal_node]
+        assert (x1 - x0, z1 - z0) == (2, 2) and (gx, gy, gz) == (x0 + 1, y + 1, z0 + 1) and env.blocks[gx, gy, gz] == DIAMOND
+        # platforms are stone with air above, apart from each other; every jump on offer is a straight one
+        for i, (x0, x1, z0, z1, y) in enumerate(nodes):
+            assert np.all(env.blocks[x0:x1 + 1, y, z0:z1 + 1] == STONE)
+            assert i == task.goal_node or np.all(env.blocks[x0:x1 + 1, y + 1:y + 3, z0:z1 + 1] == AIR)
+            for b, (kind, what) in edges[i].items():
+                if kind == "jump":
+                    assert 1 <= what["gap"] <= 3 and abs(what["rise"]) <= 1 and what["overlap"] >= 1
+                else:
+                    parent, wall, path = task.neo_of[b]
+                    assert parent == i and what == max(wall[1] - wall[0], wall[3] - wall[2]) + 1
+                    assert np.all(env.blocks[wall[0]:wall[1] + 1, wall[4] + 1:wall[4] + 4, wall[2]:wall[3] + 1] == STONE)
+        # the waypoints follow the route: one per platform after the first, then the diamond
+        assert len(env.waypoints) == len(task.route) and len(task.kinds) == len(task.route)
+        assert task.kinds.count("neo") == len(task.walls)
+        neos += "neo" in task.kinds
+        choices += fewest_moves(task, 0) != task.spine or len(edges[0]) > 1
+        _, _, terminated, _, _ = env.step(act(env))
+        assert not terminated
+    assert 50 < neos < 120 and choices > 20                  # a mix: with and without walls, with and without a choice
+
+
+def test_sprawl_router():
+    # The router chooses the route, and is asked again when the player lands off it
+    env = MinecraftEnv(task="sprawl", grid="front", grid_frame="agent", action_repeat=1, task_kwargs={"router": fewest_moves})
+    replanned = 0
+    for seed in range(60):
+        env.reset(seed=seed)
+        task = env.task
+        assert task.route == fewest_moves(task, 0) and len(task.route) <= len(task.spine)
+        off = [i for i in range(1, len(task.nodes)) if i not in task.route and fewest_moves(task, i)]
+        if not off:
+            continue
+        put_on(env, task.nodes[off[0]])
+        env.step(act(env))
+        assert task.route == fewest_moves(task, off[0]) and task.route[0] == off[0] and env.waypoint_index == 0
+        assert len(env.waypoints) == len(task.route)
+        replanned += 1
+        put_on(env, task.nodes[task.route[1]], corner=True)  # on to the next platform of the new route: no new plan
+        route = task.route
+        env.step(act(env))
+        assert task.route is route and env.waypoint_index == 1
+    assert replanned > 20
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)
