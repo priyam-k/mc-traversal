@@ -666,11 +666,13 @@ class SprawlTask(ChainTask):
         nodes   every platform, (x0, x1, z0, z1, y); 0 is the start pad
         edges   edges[a][b] = ("jump", what jump_between returns) or ("neo", wall length)
         goal_node, spine, route
+        at      the platform the player last stood on
+        came    the direction (dx, dz) it got there in, None before its first move
 
     rows     rows after the start pad, counting the last one, or (fewest, most)
     width    most platforms in a row
     narrow   chance that a row is a single platform
-    hard     chance that a row is as far as jumps go, with 1x1 platforms
+    hard     chance that a platform is as far away as jumps go, and 1x1
     neo      chance that a row is a neo
     bypass   chance that a neo has a lane of jumps beside it
     band     how far to either side of the start pad's middle platforms are placed
@@ -736,31 +738,27 @@ class SprawlTask(ChainTask):
                 prev = row
                 continue
 
-            # A row of jumps. Its platforms start level with each other, `gap` past the longest
-            # platform of the row before. The first is in line with p; the others are each in
-            # line with another platform of the row before, so that lanes carry on forward, or
-            # failing that beside a platform already in the row.
-            hard = rng.random() < self.hard
-            gap = 2 if hard else int(rng.integers(1, 3))
-            u0 = max(boxes[i][1] for i in prev) + 1 + gap
-
-            def size():
+            # A row of jumps. The first platform is ahead of p; the others are each ahead of
+            # another platform of the row before, so that lanes carry on forward, or failing
+            # that beside a platform already in the row. Each draws its own difficulty, so
+            # that the ways through a wide row are not all as hard as each other.
+            def size(hard):
                 return 1 if hard else self.sizes[int(rng.integers(len(self.sizes)))]
 
             def ahead_of(i):
-                """A platform of this row in line with platform i of the row before, or None."""
+                """A platform of this row in line with platform i of the row before."""
                 bu0, bu1, bv0, bv1, by = boxes[i]
-                rises = [d for d in (-1, 0, 1) if 0 <= by + d <= top and u0 - bu1 - 1 <= self.max_gap[d]]
-                if not rises:
-                    return None
-                length, width = (3, 3) if last else (size(), size())
+                hard = rng.random() < self.hard
+                rises = [d for d in (-1, 0, 1) if 0 <= by + d <= top]
+                rise = rises[int(rng.integers(len(rises)))]
+                gap = self.max_gap[rise] if hard else min(int(rng.integers(1, 3)), self.max_gap[rise])
+                length, width = (3, 3) if last else (size(hard), size(hard))
                 spare = (bv1 - bv0 + 1) - width              # slide sideways, keeping the two in line
                 v0 = bv0 + int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
-                return (u0, u0 + length - 1, v0, v0 + width - 1, by + rises[int(rng.integers(len(rises)))])
+                u0 = bu1 + 1 + gap
+                return (u0, u0 + length - 1, v0, v0 + width - 1, by + rise)
 
             first = ahead_of(p)
-            if first is None:
-                return None
             spine.append(len(boxes))
             row = [len(boxes)]
             boxes.append(first)
@@ -774,10 +772,11 @@ class SprawlTask(ChainTask):
                             box = ahead_of(prev[int(rng.integers(len(prev)))])
                         else:                                # a sideways jump of 1 or 2 from a platform in the row
                             m = boxes[row[int(rng.integers(len(row)))]]
-                            length, width, side = size(), size(), int(rng.integers(1, 3))
+                            hard = rng.random() < self.hard
+                            length, width, side = size(hard), size(hard), int(rng.integers(1, 3))
                             v0 = m[3] + 1 + side if rng.random() < 0.5 else m[2] - side - width
-                            box = (u0, u0 + length - 1, v0, v0 + width - 1, min(max(m[4] + int(rng.integers(-1, 2)), 0), top))
-                        if (box and abs((box[2] + box[3]) / 2 - c) <= self.band
+                            box = (m[0], m[0] + length - 1, v0, v0 + width - 1, min(max(m[4] + int(rng.integers(-1, 2)), 0), top))
+                        if (abs((box[2] + box[3]) / 2 - c) <= self.band
                                 and not any(touches(box, boxes[i]) for i in row)):
                             row.append(len(boxes))
                             boxes.append(box)
@@ -854,7 +853,7 @@ class SprawlTask(ChainTask):
         env.pos = [x0 + 1.5, y + 1.0, z0 + 1.5]
         env.yaw = float(rng.uniform(-180, 180))
 
-        self._at = 0
+        self.at, self.came = 0, None
         route = self.router(self, 0) if self.router else None
         self._set_route(env, route or self.spine)
 
@@ -883,15 +882,25 @@ class SprawlTask(ChainTask):
                 return i
         return None
 
+    def heading(self, a, b):
+        """The direction (dx, dz) of the move from platform a to platform b."""
+        if self.edges[a].get(b, ("", 0))[0] == "neo":
+            return self.way
+        (ax0, ax1, az0, az1, _), (bx0, bx1, bz0, bz1, _) = self.nodes[a], self.nodes[b]
+        dx, dz = (bx0 + bx1 - ax0 - ax1) / 2, (bz0 + bz1 - az0 - az1) / 2
+        if max(bx0 - ax1, ax0 - bx1) > max(bz0 - az1, az0 - bz1):         # the air between them is along x
+            return (1 if dx > 0 else -1, 0)
+        return (0, 1 if dz > 0 else -1)
+
     def update(self, env):
         super().update(env)
-        if self.router is None or not env.on_ground or self.finished(env):
-            return
         here = self.node_under(env)
-        if here is None or here == self._at:
+        if here is None or here == self.at:
             return
-        self._at = here
-        if self.route[min(env.waypoint_index, len(self.route) - 1)] != here:      # not where the route said to land
+        self.at, self.came = here, self.heading(self.at, here)
+        if self.finished(env) or self.router is None:
+            return
+        if self.route[min(env.waypoint_index, len(self.route) - 1)] != here:   # not where the route said to land
             route = self.router(self, here)
             if route:
                 self._set_route(env, route)
