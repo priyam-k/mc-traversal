@@ -618,6 +618,33 @@ def test_chain_waypoints():
         assert env.waypoint_index == 0
 
 
+def test_chain_respawn():
+    for name in ("chain", "neos"):
+        env = MinecraftEnv(task=name, grid="front", grid_frame="agent")
+        for seed in range(20):
+            env.reset(seed=seed)
+            task, blocks = env.task, env.blocks.copy()
+            for reached in range(len(task.pads)):                # 0: still on the start pad
+                env.waypoint_index, env.dead, env.steps = reached, True, 50
+                env.pos, env.sprinting = [1.5, 0.2, 1.5], True
+                obs = env.respawn()
+                x0, x1, z0, z1, y = task.pads[reached]
+                assert x0 < env.pos[0] < x1 + 1 and z0 < env.pos[2] < z1 + 1 and env.pos[1] == y + 1.0
+                assert not env._collides(*env.pos)                # not inside the diamond on the last platform
+                assert not env.dead and env.on_ground and not env.sprinting and env.steps == 0
+                assert env.waypoint_index == reached and np.array_equal(env.blocks, blocks)
+                assert obs.shape == env.observation_space.shape and np.all(np.isfinite(obs))
+                _, _, terminated, _, info = env.step(act(env))
+                assert not terminated and not info["dead"] and env.waypoint_index == reached
+    env = MinecraftEnv(task="climb", grid="front", grid_frame="agent")
+    env.reset(seed=0)
+    try:
+        env.respawn()
+        assert False, "a task without waypoints cannot respawn"
+    except ValueError:
+        pass
+
+
 def test_chain_skip():
     env = chain_env(skip=0.5, jumps=6)
     fewer = 0

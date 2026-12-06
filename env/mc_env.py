@@ -619,6 +619,26 @@ class MinecraftEnv(gym.Env):
         self._phi = self.task.potential(self)
         return self._get_obs(), self._info(False)
 
+    def respawn(self):
+        """Put the player back on the last waypoint it reached, alive and
+        standing still, facing a random way as at the start of an episode. The
+        world, the waypoints and how far along them it got stay as they are,
+        and the time limit starts again. For looking at a policy (can it make
+        this jump at all?); training never calls it. Returns the observation."""
+        point = self.task.respawn_point(self)
+        if point is None:
+            raise ValueError("this task has no waypoints to respawn on")
+        self.pos = list(point)
+        self.vel = [0.0, RESTING_VY, 0.0]
+        self.yaw, self.pitch = float(self.np_random.uniform(-180, 180)), 0.0
+        self.on_ground, self.sprinting, self.sneaking = True, False, False
+        self.height, self.fall_distance = PLAYER_HEIGHT, 0.0
+        self.hit_wall, self.jump_delay = False, 0
+        self.dead = False
+        self.steps = 0
+        self._phi = self.task.potential(self)
+        return self._get_obs()
+
     def step(self, action):
         a = np.asarray(action).astype(int).ravel()
         forward, strafe = FORWARD_KEYS[a[0]], STRAFE_KEYS[a[1]]

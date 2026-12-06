@@ -40,6 +40,11 @@ class Task:
     def update(self, env):
         pass
 
+    def respawn_point(self, env):
+        """Where env.respawn() puts the player: the last waypoint reached.
+        None for a task without waypoints."""
+        return None
+
     def _far(self, env):
         """Longest distance in the world. Added to every potential to keep it
         positive: with gamma < 1 a negative potential pays a little every step
@@ -562,6 +567,14 @@ class ChainTask(Task):
         return (env.on_ground and y + 1 - 1e-6 <= env.pos[1] <= y + 2 + 1e-6
                 and x0 - 0.3 < env.pos[0] < x1 + 1.3 and z0 - 0.3 < env.pos[2] < z1 + 1.3)
 
+    def respawn_point(self, env):
+        i = min(env.waypoint_index, len(self._targets))
+        x0, x1, z0, z1, y = self.pads[0] if i == 0 else self._targets[i - 1]
+        x, z = (x0 + x1 + 1) / 2, (z0 + z1 + 1) / 2
+        if env.get_block(int(x), y + 1, int(z)) != AIR:         # the diamond is in the middle of the last platform
+            x, z = x0 + 0.5, z0 + 0.5
+        return (x, y + 1.0, z)
+
     def _at_diamond(self, env):
         return (env.on_ground and env.pos[1] >= env.goal[1] - 1e-6
                 and env.horizontal_distance_to_goal() < self.touch_distance)
@@ -608,6 +621,9 @@ class MixTask(Task):
 
     def update(self, env):
         self.current.update(env)
+
+    def respawn_point(self, env):
+        return self.current.respawn_point(env)
 
     def outcome(self, env):
         return self.current.outcome(env)
