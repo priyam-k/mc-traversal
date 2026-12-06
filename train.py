@@ -6,6 +6,7 @@ from stable_baselines3.common.env_util import make_vec_env
 
 import run_options
 from env import MinecraftEnv
+from env.mc_env import FINE_TURN_BINS
 
 # cli options for easy experimentation
 # > uv run train.py --task reach --seed 1 --steps 1000000
@@ -27,6 +28,9 @@ parser.add_argument("--shaping", choices=["discounted", "none"], default="discou
 parser.add_argument("--ticks", type=int, default=4,
                     help="game ticks each decision is held for (20 ticks = 1 second); the time limit "
                          "stays 60 seconds, so fewer ticks means more decisions per episode")
+parser.add_argument("--turn", choices=["coarse", "fine"], default="coarse",
+                    help="turn speeds on offer: coarse is 1, 3 or 10 degrees per tick; fine adds 0.1 and 0.3, "
+                         "so the player can line its facing up exactly")
 parser.add_argument("--gamma", type=float, default=0.99,
                     help="discount per decision, for PPO and for the reward shaping; 0.99 is the SB3 default. "
                          "At 2 ticks, 0.995 looks as far ahead in game time as 0.99 does at 4")
@@ -44,6 +48,8 @@ run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.nam
 env_options = {"grid_frame": args.grid_frame, "grid": args.grid, "shaping": args.shaping}
 if args.ticks != 4:
     env_options |= {"action_repeat": args.ticks, "max_steps": 1200 // args.ticks}
+if args.turn == "fine":
+    env_options["turn_bins"] = list(FINE_TURN_BINS)
 if args.gamma != 0.99:
     env_options["gamma"] = args.gamma
 if args.step_penalty is not None:

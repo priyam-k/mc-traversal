@@ -90,6 +90,11 @@ EPS = 1e-6
 FORWARD_KEYS = (0.0, 1.0, -1.0)     # none, W, S
 STRAFE_KEYS = (0.0, 1.0, -1.0)      # none, A (left), D (right)
 DEFAULT_TURN_BINS = (-10.0, -3.0, -1.0, 0.0, 1.0, 3.0, 10.0)
+# The same with two slower speeds, for lining up exactly. A turn is held for
+# every tick of a decision, so at 2 ticks per decision the smallest change of
+# facing is 2 degrees with the default speeds and 0.2 degrees with these.
+# (One count of the mouse at the game's default sensitivity is about 0.15.)
+FINE_TURN_BINS = (-10.0, -3.0, -1.0, -0.3, -0.1, 0.0, 0.1, 0.3, 1.0, 3.0, 10.0)
 HEAD_SIZE = 25                      # observation values before the block grid
 
 
