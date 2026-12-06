@@ -1121,6 +1121,54 @@ def test_sprawl_layout():
     assert 50 < neos < 120 and choices > 20                  # a mix: with and without walls, with and without a choice
 
 
+def test_scatter_layout():
+    env = MinecraftEnv(task="scatter", grid="front", grid_frame="agent", action_repeat=1)
+    neos, ways = 0, set()
+    for seed in range(150):
+        env.reset(seed=seed)
+        task = env.task
+        nodes, edges = task.nodes, task.edges
+        assert task.spine[0] == 0 and task.spine[-1] == task.goal_node == len(nodes) - 1 and task.route == task.spine
+        assert all(b in edges[a] for a, b in zip(task.spine, task.spine[1:]))
+        gx, gy, gz = env.goal
+        x0, x1, z0, z1, y = nodes[task.goal_node]
+        assert (x1 - x0, z1 - z0) == (2, 2) and (gx, gy, gz) == (x0 + 1, y + 1, z0 + 1) and env.blocks[gx, gy, gz] == DIAMOND
+        assert math.hypot(gx - env.pos[0], gz - env.pos[2]) > 10
+        # two ways to the diamond with no platform in common, and neither is short
+        first = fewest_moves(task, 0)
+        assert len(first) - 1 >= 4
+        kept, task.edges = task.edges, {a: {b: e for b, e in out.items() if b not in first[1:-1]} for a, out in edges.items()}
+        assert fewest_moves(task, 0)
+        task.edges = kept
+        # platforms are stone with air above and apart from each other
+        for i, (x0, x1, z0, z1, y) in enumerate(nodes):
+            assert np.all(env.blocks[x0:x1 + 1, y, z0:z1 + 1] == STONE)
+            assert i == task.goal_node or np.all(env.blocks[x0:x1 + 1, y + 1:y + 3, z0:z1 + 1] == AIR)
+            for j in range(i):
+                a, joined = nodes[j], task.neo_of.get(i, (None,))[0] == j or task.neo_of.get(j, (None,))[0] == i
+                assert joined or not (a[0] <= x1 + 1 and x0 <= a[1] + 1 and a[2] <= z1 + 1 and z0 <= a[3] + 1)
+        # a neo: a path from its platform to its landing, with the wall on it, running the way the task says
+        for landing, (parent, wall, path) in task.neo_of.items():
+            way = task.neo_way[landing]
+            assert edges[parent][landing] == ("neo", max(wall[1] - wall[0], wall[3] - wall[2]) + 1)
+            assert task.heading(parent, landing) == way
+            assert np.all(env.blocks[path[0]:path[1] + 1, path[4], path[2]:path[3] + 1] == STONE)
+            assert np.all(env.blocks[wall[0]:wall[1] + 1, wall[4] + 1:wall[4] + 4, wall[2]:wall[3] + 1] == STONE)
+            (px, pz), (lx, lz) = [((b[0] + b[1]) / 2, (b[2] + b[3]) / 2) for b in (nodes[parent], nodes[landing])]
+            assert (lx - px) * way[0] + (lz - pz) * way[1] > 4
+            # standing on the path before the wall is standing on the platform it runs from
+            x = wall[0] - 1 if way[0] > 0 else wall[1] + 1 if way[0] < 0 else wall[0]
+            z = wall[2] - 1 if way[1] > 0 else wall[3] + 1 if way[1] < 0 else wall[2]
+            put_on(env, (x, x, z, z, wall[4]))
+            assert task.node_under(env) == parent
+            put_on(env, nodes[landing])
+            assert task.node_under(env) == landing
+            ways.add(way)
+            neos += 1
+        assert len(env.waypoints) == len(task.route) and task.kinds.count("neo") == len(task.walls) == len(task.ways)
+    assert neos > 50 and len(ways) == 4                      # neos, and running all four ways
+
+
 def test_sprawl_router():
     # The router chooses the route, and is asked again when the player lands off it
     env = MinecraftEnv(task="sprawl", grid="front", grid_frame="agent", action_repeat=1, task_kwargs={"router": fewest_moves})

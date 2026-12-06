@@ -3,6 +3,7 @@
     uv run plan_eval.py ppo_mix_2t_fine_seed0
     uv run plan_eval.py ppo_mix_2t_fine_seed0 --refit --fit-courses 6000
     uv run plan_eval.py ppo_mix_2t_fine_seed0 --narrow 0.1 --bypass 1.0      # courses with more ways round
+    uv run plan_eval.py ppo_mix_2t_fine_seed0 --task scatter                 # platforms scattered, many routes
 
 Step 1, the success model (skipped if runs/<run>/planner.json is there and
 --refit is not given). The policy plays sprawl courses on routes picked at
@@ -14,7 +15,9 @@ the courses and checked on the rest.
 Step 2, the comparison. The same policy plays the same new courses four
 times, with only the choice of route changing:
     spine          the route the course was built around, straight jumps and
-                   neos only (what a chain course gives it); kept whatever happens
+                   neos only (what a chain course gives it); kept whatever happens.
+                   On scatter courses (--task scatter) it is the way the last pad
+                   was grown, usually not a short one
     fewest moves   the shortest route; planned again after an off-route landing
     safest, once   the model's safest route, kept whatever happens
     safest         the model's safest route; planned again after an off-route landing
@@ -34,6 +37,7 @@ from env import MinecraftEnv
 
 parser = argparse.ArgumentParser()
 parser.add_argument("run", help="folder name inside runs/")
+parser.add_argument("--task", default="sprawl", choices=("sprawl", "scatter"), help="the kind of course")
 parser.add_argument("--fit-courses", type=int, default=3000, help="courses played to gather attempts for the model")
 parser.add_argument("--fit-seed", type=int, default=20_000)
 parser.add_argument("--refit", action="store_true", help="gather attempts and fit again, even if a model is saved")
@@ -47,9 +51,9 @@ _, env_options = run_options.load(args.run)
 knobs = {k: getattr(args, k) for k in ("width", "narrow", "hard", "neo", "bypass") if getattr(args, k) is not None}
 if "width" in knobs:
     knobs["width"] = int(knobs["width"])
-env = MinecraftEnv(task="sprawl", task_kwargs=knobs, **env_options)
+env = MinecraftEnv(task=args.task, task_kwargs=knobs, **env_options)
 policy = PPO.load(f"runs/{args.run}/model", device="cpu")
-saved = Path("runs") / args.run / "planner.json"
+saved = Path("runs") / args.run / ("planner.json" if args.task == "sprawl" else f"planner_{args.task}.json")
 
 if args.refit or not saved.exists():
     env.task.router = planner.scattered
@@ -130,7 +134,7 @@ for name, router in routers.items():
 group = np.array(group)
 
 N = args.episodes
-print(f"{args.run} on sprawl{' ' + str(knobs) if knobs else ''}, {N} courses")
+print(f"{args.run} on {args.task}{' ' + str(knobs) if knobs else ''}, {N} courses")
 print("  courses finished, by how the route was chosen:")
 print(f"    {'':>13}  " + "  ".join(f"{g:>30}" for g in GROUPS))
 print(f"    {'courses':>13}  " + "  ".join(f"{int((group == g).sum()) if g != 'all' else N:>30}" for g in GROUPS))

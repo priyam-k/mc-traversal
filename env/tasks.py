@@ -967,12 +967,14 @@ class SprawlTask(ChainTask):
             course = self._layout(env, rng)
         self.nodes, self.edges, self.spine = course["nodes"], course["edges"], course["spine"]
         self.neo_of, self.way, self.goal_node = course["neos"], course["way"], course["spine"][-1]
+        self.neo_way = course.get("ways", {})                 # landing -> the way its neo runs, where that is not self.way
         # Where standing counts as being on each platform: its own blocks, and the run-up of a neo that starts from it
         self.areas = [[box] for box in self.nodes]
         for landing, (parent, wall, path) in self.neo_of.items():
-            along = 0 if self.way[0] else 2                   # the path up to the wall
+            way = self.neo_way.get(landing, self.way)
+            along = 0 if way[0] else 2                        # the path up to the wall
             run_up = list(path)
-            if self.way[0] + self.way[1] > 0:
+            if way[0] + way[1] > 0:
                 run_up[along + 1] = wall[along] - 1
             else:
                 run_up[along] = wall[along + 1] + 1
@@ -1001,7 +1003,7 @@ class SprawlTask(ChainTask):
         self.kinds = ["start"] + [self.edges[a][b][0] for a, b in zip(route, route[1:])]
         on_route = [b for a, b in zip(route, route[1:]) if self.edges[a][b][0] == "neo"]
         self.walls = [self.neo_of[b][1] for b in on_route]
-        self.ways = [self.way] * len(on_route)
+        self.ways = [self.neo_way.get(b, self.way) for b in on_route]
         self._targets = self.pads[1:]
         env.waypoints = [((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2) for x0, x1, z0, z1, y in self._targets]
         gx, gy, gz = env.goal
@@ -1023,7 +1025,7 @@ class SprawlTask(ChainTask):
         """The direction of the move from platform a to platform b: (dx, dz),
         each -1, 0 or 1. Both are set for a jump with air to cross both ways."""
         if self.edges[a].get(b, ("", 0))[0] == "neo":
-            return self.way
+            return self.neo_way.get(b, self.way)
         (ax0, ax1, az0, az1, _), (bx0, bx1, bz0, bz1, _) = self.nodes[a], self.nodes[b]
         sx, sz = max(bx0 - ax1, ax0 - bx1) - 1, max(bz0 - az1, az0 - bz1) - 1      # air along each axis
         dx, dz = (1 if bx0 > ax0 else -1), (1 if bz0 > az0 else -1)
@@ -1076,6 +1078,206 @@ class SprawlTask(ChainTask):
             route = self.router(self, here)
             if route:
                 self._set_route(env, route)
+
+
+class ScatterTask(SprawlTask):
+    """Platforms scattered over the whole world, with no rows and no main
+    line: the ways to the diamond fan out from the start pad, part, cross and
+    end in dead ends. A course for a planner to choose a route on, and for
+    the player to be sent over in any direction.
+
+    The course is grown. Starting from the start pad alone, a platform already
+    placed is picked, and a new one is put one move away from it, in any of
+    the four directions or the four diagonals: a straight jump, a diagonal
+    jump, or a neo (a path with a wall on it running on from the platform, the
+    far end of the path being the new platform). Half the time the platform
+    picked is one of the last three placed, so that arms reach out across the
+    world; otherwise it is any of them, so that arms branch. The pad with the
+    diamond is then put one jump beyond one of the platforms farthest from
+    the start.
+
+    Jumps are found between every pair of platforms afterwards, as in
+    SprawlTask, so platforms grown along different arms that end up near each
+    other are joined, and that is where the second and third ways come from.
+    A course is thrown away unless the diamond is far enough off, and (with
+    two_ways) there are two routes to it with no platform in common.
+
+    The spine is the way the last pad was grown: back from it through the
+    platform each one was placed from.
+
+    platforms  how many are placed between the start pad and the last, or (fewest, most)
+    hard       chance that a platform is 1x1 (and as far away as jumps go, if straight on)
+    neo        chance that a move grown is a neo
+    diag       chance that a jump grown is a diagonal
+    span       least distance from the start pad to the last pad, in blocks
+    min_moves  least moves on the shortest route
+    two_ways   whether two routes with no platform in common are required
+    Other arguments as for SprawlTask (router, off_route) and ChainTask.
+    """
+
+    def __init__(self, platforms=(12, 18), hard=0.3, neo=0.1, diag=0.3, span=14, min_moves=4, two_ways=True, **kwargs):
+        super().__init__(hard=hard, neo=neo, diag=diag, **kwargs)
+        self.platforms = (platforms, platforms) if isinstance(platforms, int) else tuple(platforms)
+        self.span, self.min_moves, self.two_ways = span, min_moves, two_ways
+
+    def _layout(self, env, rng):
+        X, Y, Z = env.size
+        S = min(X, Z)
+        top = Y - 2 if self.neo == 0 else Y - 1 - self.WALL_HEIGHT
+        R = self.RUNWAY
+
+        def pick(seq):
+            return seq[int(rng.integers(len(seq)))]
+
+        def rot(box, k):
+            """The box after k quarter turns of the frame. A move is always
+            laid out toward +u; the turn decides which way that is."""
+            u0, u1, v0, v1, by = box
+            for _ in range(k % 4):
+                u0, u1, v0, v1 = -v1, -v0, u0, u1
+            return (u0, u1, v0, v1, by)
+
+        FACING = [(1, 0), (0, -1), (-1, 0), (0, 1)]          # the way that k turns bring round to +u
+
+        def touches(a, b, clear=1):
+            return (a[0] <= b[1] + clear and b[0] <= a[1] + clear
+                    and a[2] <= b[3] + clear and b[2] <= a[3] + clear)
+
+        c = int(rng.integers(3, S - 3))
+        boxes = [(1, 3, c - 1, c + 1, int(rng.integers(0, top + 1)))]
+        ground = [boxes[0]]                                  # the blocks each one stands on: for a neo's landing, its whole path
+        walls, neos, ways, built_from = [], {}, {}, {}
+
+        def free(g, wall=None, joined=None):
+            """Inside the world, a block clear of everything (but the platform
+            a neo's path joins), and nothing within two blocks of a wall."""
+            if not (1 <= g[0] and g[1] <= S - 2 and 1 <= g[2] and g[3] <= S - 2):
+                return False
+            for j, other in enumerate(ground):
+                if (j != joined and touches(g, other)) or (wall is not None and touches(other, wall, clear=2)):
+                    return False
+            return not any(touches(g, w, clear=2) for w in walls)
+
+        def jump_from(p, k, size=None):
+            """A platform one jump from platform p, toward FACING[k]."""
+            bu0, bu1, bv0, bv1, by = rot(boxes[p], k)
+            hard = size is None and rng.random() < self.hard
+            rise = pick([d for d in (-1, 0, 1) if 0 <= by + d <= top])
+            length, width = size or ((1, 1) if hard else (pick(self.sizes), pick(self.sizes)))
+            if size is None and rng.random() < self.diag:    # corner to corner, on the +v side of this frame
+                gap, v0 = int(rng.integers(1, 4)), bv1 + 1 + int(rng.integers(1, 4))
+            else:                                            # straight on, the two lined up by at least a block
+                gap = self.max_gap[rise] if hard else min(int(rng.integers(1, 3)), self.max_gap[rise])
+                v0 = int(rng.integers(bv0 - width + 1, bv1 + 1))
+            u0 = bu1 + 1 + gap
+            box = rot((u0, u0 + length - 1, v0, v0 + width - 1, by + rise), -k)
+            return box if jump_between(boxes[p], box, self.max_gap) and free(box) else None
+
+        count = int(rng.integers(self.platforms[0], self.platforms[1] + 1))
+        for _ in range(40 * count):
+            if len(boxes) > count:
+                break
+            recent = rng.random() < 0.5
+            p = len(boxes) - 1 - int(rng.integers(min(3, len(boxes)))) if recent else int(rng.integers(len(boxes)))
+            k = int(rng.integers(4))
+            if rng.random() < self.neo:
+                bu0, bu1, bv0, bv1, by = rot(boxes[p], k)
+                n = pick(self.neo_len)
+                c0 = bv0 + int(rng.integers(bv1 - bv0 + 1))
+                wall = rot((bu1 + 1 + R, bu1 + R + n, c0, c0, by), -k)
+                path = rot((bu1 + 1, bu1 + 2 * R + n, c0, c0, by), -k)
+                if free(path, wall=wall, joined=p):
+                    neos[len(boxes)], ways[len(boxes)], built_from[len(boxes)] = (p, wall, path), FACING[k], p
+                    boxes.append(rot((bu1 + 1 + R + n, bu1 + 2 * R + n, c0, c0, by), -k))
+                    ground.append(path)
+                    walls.append(wall)
+                continue
+            box = jump_from(p, k)
+            if box:
+                built_from[len(boxes)] = p
+                boxes.append(box)
+                ground.append(box)
+        if len(boxes) <= count:
+            return None
+
+        # The last pad: 3x3, a straight jump on from one of the platforms farthest from the start
+        def far(i):
+            return math.hypot((boxes[i][0] + boxes[i][1]) / 2 - 2, (boxes[i][2] + boxes[i][3]) / 2 - c)
+
+        last = None
+        for p in sorted(range(1, len(boxes)), key=far, reverse=True)[:4]:
+            for _ in range(8):
+                last = last or jump_from(p, int(rng.integers(4)), size=(3, 3))
+            if last:
+                built_from[len(boxes)] = p
+                boxes.append(last)
+                break
+        if last is None or far(len(boxes) - 1) < self.span:
+            return None
+
+        spine = [len(boxes) - 1]
+        while spine[-1] != 0:
+            spine.append(built_from[spine[-1]])
+        spine.reverse()
+
+        def through_wall(a, b):
+            """Whether the straight line between the middles of two platforms passes a wall."""
+            ax, az, bx, bz = (a[0] + a[1] + 1) / 2, (a[2] + a[3] + 1) / 2, (b[0] + b[1] + 1) / 2, (b[2] + b[3] + 1) / 2
+            for step in range(13):
+                u, v = ax + step / 12 * (bx - ax), az + step / 12 * (bz - az)
+                if any(w[0] - 0.8 < u < w[1] + 1.8 and w[2] - 0.8 < v < w[3] + 1.8 for w in walls):
+                    return True
+            return False
+
+        edges = {i: {} for i in range(len(boxes))}
+        for a in range(len(boxes)):
+            for b in range(len(boxes)):
+                jump = jump_between(boxes[a], boxes[b], self.max_gap) if a != b else None
+                if jump and not through_wall(boxes[a], boxes[b]):
+                    edges[a][b] = ("jump", jump)
+        for i, (parent, wall, _) in neos.items():
+            edges[parent][i] = ("neo", max(wall[1] - wall[0], wall[3] - wall[2]) + 1)
+        if any(b not in edges[a] for a, b in zip(spine, spine[1:])):
+            return None
+
+        def shortest(without=()):
+            back, queue = {0: None}, [0]
+            for a in queue:
+                if a == spine[-1]:
+                    route = [a]
+                    while back[route[-1]] is not None:
+                        route.append(back[route[-1]])
+                    return route[::-1]
+                for b in edges[a]:
+                    if b not in back and b not in without:
+                        back[b] = a
+                        queue.append(b)
+            return None
+
+        route = shortest()
+        if len(route) - 1 < self.min_moves or (self.two_ways and not shortest(without=route[1:-1])):
+            return None
+
+        fu, fv, swap = (bool(rng.integers(2)) for _ in range(3))
+
+        def turn(box):
+            u0, u1, v0, v1, by = box
+            if fu:
+                u0, u1 = S - 1 - u1, S - 1 - u0
+            if fv:
+                v0, v1 = S - 1 - v1, S - 1 - v0
+            return (v0, v1, u0, u1, by) if swap else (u0, u1, v0, v1, by)
+
+        def turn_way(way):
+            du, dv = (-way[0] if fu else way[0]), (-way[1] if fv else way[1])
+            return (dv, du) if swap else (du, dv)
+
+        nodes = [turn(b) for b in boxes]
+        end = nodes[-1]
+        return {"nodes": nodes, "edges": edges, "spine": spine,
+                "neos": {i: (parent, turn(wall), turn(path)) for i, (parent, wall, path) in neos.items()},
+                "way": (1, 0), "ways": {i: turn_way(way) for i, way in ways.items()},
+                "diamond": (end[0] + 1, end[4] + 1, end[2] + 1)}
 
 
 class MixTask(Task):
@@ -1205,6 +1407,8 @@ TASKS = {
     "sprawl": SprawlTask,                                   # several routes; a planner picks one
     # For training: random routes, planned again after an off-route landing, which costs 1
     "sprawlr": partial(SprawlTask, router="random", off_route=1.0),
+    "scatter": ScatterTask,                                 # platforms scattered over the whole world, many routes
+    "scatterr": partial(ScatterTask, router="random", off_route=1.0),
     "chaind": partial(ChainTask, diag=0.3),                 # a chain where about a third of the jumps are diagonal
     "mixsprawl": partial(MixTask, ("chaind", "neos", "sprawlr"), (0.3, 0.2, 0.5)),
     # The same with stacks: half the jumps diagonal, a stack on every one that can take it, and some diagonal neos
