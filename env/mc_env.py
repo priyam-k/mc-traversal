@@ -224,6 +224,7 @@ class MinecraftEnv(gym.Env):
         self.mine_target = None
         self.mine_progress = 0
         self.steps = 0
+        self._state_placed = False      # a task put a whole player state in place (set_player_state)
 
     def in_bounds(self, x, y, z):
         X, Y, Z = self.size
@@ -625,7 +626,12 @@ class MinecraftEnv(gym.Env):
         self._reset_state()
         self.task.build(self, self.np_random)   # sets blocks, pos, yaw, goal
         self._rebuild_obs_world()
-        self.on_ground = self._collides(self.pos[0], self.pos[1] - 0.01, self.pos[2])
+        if not self._state_placed:
+            # The task only chose a spot: work out whether that is standing. A
+            # placed state keeps its own flag, which can be True with no ground
+            # underneath: on the tick a player lands and slides past an edge it
+            # still counts as on the ground, and can jump.
+            self.on_ground = self._collides(self.pos[0], self.pos[1] - 0.01, self.pos[2])
         self._phi = self.task.potential(self)
         return self._get_obs(), self._info(False)
 
@@ -665,6 +671,7 @@ class MinecraftEnv(gym.Env):
             v = state[k]
             setattr(self, k, list(v) if isinstance(v, (list, tuple)) else v)
         self.dead = False
+        self._state_placed = True
 
     def call_task(self, method, *args):
         """Call a method of the task. Training code uses this to reach the task

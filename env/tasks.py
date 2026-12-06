@@ -684,12 +684,12 @@ class NeoBackTask(ChainTask):
         self.demo_start = len(self.demo) - 1
         if start is not None:
             self.set_demo_start(start)
-        self.placed = self.demo_start
+        self.placed, self.mirrored = self.demo_start, False
 
     def build(self, env, rng):
         super().build(env, rng)
-        self.placed = self.demo_start
-        self.demo.place(env, self.walls[0], self.ways[0], self.placed, mirror=bool(rng.random() < 0.5))
+        self.placed, self.mirrored = self.demo_start, bool(rng.random() < 0.5)
+        self.demo.place(env, self.walls[0], self.ways[0], self.placed, self.mirrored)
 
     def info(self, env):
         return {"demo_start": self.placed}

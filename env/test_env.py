@@ -749,6 +749,21 @@ def test_neo_back_task():
     env.call_task("set_demo_start", 999)
     assert env.task.demo_start == len(demo) - 1
 
+    # From every start point, through reset(): the state is the demo's own, and its keys
+    # still clear the wall. Point 41 is the landing of the first jump, where the player has
+    # slid just past the path's edge but still counts as on the ground and has to jump.
+    assert demo.states[41][8] == 1 and abs(demo.states[41][1]) > 0.8
+    for start in range(len(demo) - 1):
+        env.call_task("set_demo_start", start)
+        env.reset(seed=start)
+        task = env.task
+        wall, way, mirror = task.walls[0], task.ways[0], task.mirrored
+        assert env.on_ground == bool(demo.states[start][8]), start
+        for i in range(start, len(demo) - 1):
+            _, _, terminated, _, info = env.step(demo.action(env, i, mirror))
+            assert not terminated and not info["dead"], (start, i)
+        assert env.on_ground and env.waypoint_index == 1, start
+
     # In the mix only its own episodes are marked, and the start point reaches it through the mix
     env = neo3_env("mixback")
     assert env.call_task("demo_points") == len(demo)
