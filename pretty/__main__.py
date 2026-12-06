@@ -15,6 +15,14 @@ respawn it samples its actions until it reaches the next waypoint (taking the
 most likely action again from the same spot would mostly fail the same way),
 then goes back to its most likely actions. Only for tasks with waypoints.
 
+--router picks the route on sprawl and scatter courses, where there is more
+than one: spine (the default: the route the course was built around), fewest
+(fewest moves), safest (the route the run's success model rates best; fit it
+first with plan_eval.py) or random. All but spine plan again when the player
+lands off the route.
+
+    uv run -m pretty ppo_mixstack_fast_seed0 --task scatter --router safest --include-failures
+
 The environment is rebuilt from the options train.py saved with the run
 (runs/<run>/env.json), because the policy only makes sense on the observations
 it learned from. --env '{...}' uses other MinecraftEnv options instead.
@@ -52,6 +60,8 @@ parser = argparse.ArgumentParser(prog="python -m pretty")
 parser.add_argument("run_name", nargs="?", help="folder name inside runs/, e.g. ppo_parkour_seed5")
 parser.add_argument("--run", help="same as the first argument")
 parser.add_argument("--task", help="task name (default: the one saved with the run)")
+parser.add_argument("--router", choices=["spine", "fewest", "safest", "random"], default="spine",
+                    help="on sprawl and scatter courses, how the route is chosen (see above)")
 parser.add_argument("--env", help="JSON of MinecraftEnv options, to use instead of the ones saved "
                                   "with the run ('{}' for the environment's own defaults)")
 parser.add_argument("--episodes", type=int, default=3)
@@ -132,6 +142,19 @@ saved_task, env_options = run_options.load(args.run)
 task = args.task or saved_task or args.run.split("_")[1]     # older runs: the task is in the name
 if args.env:
     env_options = json.loads(args.env)
+if args.router != "spine":
+    if not task.startswith(("sprawl", "scatter")):
+        parser.error(f"--router is for sprawl and scatter courses; the task here is {task}")
+    import planner
+    if args.router == "safest":
+        saved = Path("runs") / args.run / ("planner.json" if task.startswith("sprawl") else "planner_scatter.json")
+        if not saved.exists():
+            raise SystemExit(f"No success model at {saved}. Fit one with: "
+                             f"uv run plan_eval.py {args.run} --task {'sprawl' if task.startswith('sprawl') else 'scatter'}")
+        router = planner.safest(planner.SuccessModel.load(saved))
+    else:
+        router = {"fewest": planner.fewest, "random": "random"}[args.router]
+    env_options = env_options | {"task_kwargs": env_options.get("task_kwargs", {}) | {"router": router}}
 model = PPO.load(f"runs/{args.run}/model", device="cpu")
 env = RecordingEnv(task=task, **env_options)
 if model.observation_space.shape != env.observation_space.shape:

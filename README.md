@@ -33,6 +33,7 @@ uv run train.py --task chain --seed 0 --steps 1000000
 uv run eval.py --task chain --seed 0
 uv run -m pretty ppo_chain_seed0 --episodes 3
 uv run -m pretty ppo_chain_seed0 --respawn 10          # second chances from the last waypoint
+uv run -m pretty ppo_mixstack_fast_seed0 --task scatter --router safest --include-failures   # the planner's route on a scatter course
 uv run breakdown.py ppo_chain_seed0 --retries 20      # per-link success, and retries of the links it fails
 uv run train.py --task mixback --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # 3-block neos, from the demo backwards
 uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005 --clone-steps 100   # a 3-block neo specialist
