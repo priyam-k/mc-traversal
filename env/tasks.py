@@ -1207,6 +1207,9 @@ TASKS = {
     "sprawlr": partial(SprawlTask, router="random", off_route=1.0),
     "chaind": partial(ChainTask, diag=0.3),                 # a chain where about a third of the jumps are diagonal
     "mixsprawl": partial(MixTask, ("chaind", "neos", "sprawlr"), (0.3, 0.2, 0.5)),
+    # The same with stacks: on half of the diagonal jumps that can take one, and a diagonal neo at one link in six
+    "chains": partial(ChainTask, diag=0.3, stack=0.5, dneo=0.15),
+    "mixstack": partial(MixTask, ("chains", "neos", "sprawlr"), (0.3, 0.2, 0.5)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
