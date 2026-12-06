@@ -722,15 +722,26 @@ def test_demo_neo3_clears_from_any_point():
                 beside = beside or (0.0 < along < 3.0 and abs(left) > 0.8)
             end = to_local(env, wall, way)
             assert np.allclose(end[:3] * [1, -1 if mirror else 1, 1], demo.states[-1][:3], atol=1e-6), (seed, start, end[:3])
-            assert env.on_ground and env.waypoint_index == 1 and (beside or start > 40)
+            assert env.on_ground and env.waypoint_index == 1 and (beside or start > len(demo) - 8)
     assert len(seen) == 8
+
+
+def test_demo_has_no_lookalike_states():
+    # The policy picks keys from the state alone, so the demo must not hold two states that
+    # look the same but press different keys (holding W against the wall, a string of waits)
+    demo = Demo.load("neo3")
+    seen = list(range(11))                                    # place, speed, facing and the flags in the observation
+    for i in range(len(demo) - 1):
+        for j in range(i + 1, len(demo) - 1):
+            if not np.array_equal(demo.keys[i], demo.keys[j]):
+                assert np.abs(demo.states[i][seen] - demo.states[j][seen]).max() > 0.02, (i, j)
 
 
 def test_neo_back_task():
     demo = Demo.load("neo3")
     env = neo3_env("neo3back")
     env.call_task("set_demo_start", len(demo) - 1, 0.0)       # every episode at the chosen point; spread is tested below
-    assert env.call_task("demo_points") == len(demo) == 48
+    assert env.call_task("demo_points") == len(demo) == 44
     sides = set()
     for seed in range(10):
         _, info = env.reset(seed=seed)                        # by default: the end of the run, just landed
@@ -751,9 +762,9 @@ def test_neo_back_task():
     assert env.task.demo_start == len(demo) - 1
 
     # From every start point, through reset(): the state is the demo's own, and its keys
-    # still clear the wall. Point 41 is the landing of the first jump, where the player has
+    # still clear the wall. One point is the landing of the first jump, where the player has
     # slid just past the path's edge but still counts as on the ground and has to jump.
-    assert demo.states[41][8] == 1 and abs(demo.states[41][1]) > 0.8
+    assert sum(1 for s in demo.states if s[8] == 1 and abs(s[1]) > 0.8) == 1
     for start in range(len(demo) - 1):
         env.call_task("set_demo_start", start)
         env.reset(seed=start)

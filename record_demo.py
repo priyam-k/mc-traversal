@@ -7,10 +7,16 @@ wall. It is the way a player sets a hard neo up before trying it:
     1. walk forward into the wall, which fixes the distance to it
     2. sneak left, still pressing forward, to the edge of the path: sneaking
        cannot walk off, so this fixes the sideways position
-    3. let go, and wait until it has stopped
+    3. let go for one decision, so the slide toward the edge dies down
     4. play the keys: back up, sprint-jump, jump again on landing, curve in
 The state before every decision is saved, measured from the wall (env/demo.py).
 Nothing here is random, so it writes the same file every time.
+
+No two states in the run look alike but call for different keys. The policy
+has no memory: it picks its keys from the state alone, so it cannot learn
+"press this the first time here and that the second". That rules out a
+decision that leaves the state as it was (holding W against the wall), and a
+string of waits that differ only by a slide too small to see.
 """
 
 import numpy as np
@@ -20,7 +26,7 @@ from env.demo import DEMOS, Demo, to_local, to_world
 from env.mc_env import FINE_TURN_BINS, RESTING_VY
 
 WALL_LEN, TICKS = 3, 2
-ALONG, LEFT, V_ALONG, V_LEFT, ON_GROUND = 0, 1, 3, 4, 8
+ALONG, LEFT, ON_GROUND, HIT_WALL = 0, 1, 8, 12
 
 env = MinecraftEnv(task="neo3only", action_repeat=TICKS, turn_bins=FINE_TURN_BINS,
                    grid="front", grid_frame="agent", max_steps=10**6)
@@ -41,20 +47,21 @@ def press(key):
     return to_local(env, wall, way)
 
 
-def press_until_still(key, column):
-    """Hold a key until that column stops changing."""
-    before = to_local(env, wall, way)[column]
+def press_while_it_moves(key):
+    """Hold a key until a decision leaves the state as it was. That last
+    decision did nothing, so it is not kept. (The ran-into-a-wall flag is
+    left out of the comparison: the policy cannot see it.)"""
     while True:
-        after = press(key)[column]
-        if abs(after - before) < 1e-9:
+        before = to_local(env, wall, way)
+        if np.allclose(np.delete(press(key), HIT_WALL), np.delete(before, HIT_WALL), atol=1e-4):
+            states.pop()
+            keys.pop()
             return
-        before = after
 
 
-press_until_still([1, 0, 0, 0, 0, 0.0], ALONG)                # 1
-press_until_still([1, 1, 0, 0, 1, 0.0], LEFT)                 # 2
-while abs(to_local(env, wall, way)[V_LEFT]) > 0:              # 3
-    press([0, 0, 0, 0, 1, 0.0])
+press_while_it_moves([1, 0, 0, 0, 0, 0.0])                    # 1
+press_while_it_moves([1, 1, 0, 0, 1, 0.0])                    # 2
+press([0, 0, 0, 0, 1, 0.0])                                   # 3: one is enough for the keys to clear; none is not
 setup = len(keys)
 for key in np.loadtxt(DEMOS / "neo3_keys.txt"):               # 4
     now = press(list(key))
