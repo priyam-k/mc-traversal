@@ -22,6 +22,16 @@ times, with only the choice of route changing:
     safest, once   the model's safest route, kept whatever happens
     safest         the model's safest route; planned again after an off-route landing
 Always with the policy's most likely action, no second chances.
+
+Two more choices, for planning from the blocks alone (blockplan.py):
+    --model blocks   price a move with a network that reads a height map of the
+                     blocks around it, in place of the model fitted to named
+                     facts. On the same moves, so the two can be compared: the
+                     fit prints the log loss of both.
+    --graph blocks   also take the platforms and the moves on offer from the
+                     blocks, not from the course generator. More moves are on
+                     offer then, some of them impossible, and the model has to
+                     find that out from the attempts. Needs --model blocks.
 """
 
 import argparse
@@ -31,6 +41,7 @@ from pathlib import Path
 import numpy as np
 from stable_baselines3 import PPO
 
+import blockplan
 import planner
 import run_options
 from env import MinecraftEnv
@@ -43,6 +54,8 @@ parser.add_argument("--fit-seed", type=int, default=20_000)
 parser.add_argument("--refit", action="store_true", help="gather attempts and fit again, even if a model is saved")
 parser.add_argument("--episodes", type=int, default=1000, help="courses in the comparison")
 parser.add_argument("--first-seed", type=int, default=10_000)
+parser.add_argument("--model", default="facts", choices=("facts", "blocks"), help="what prices a move (see above)")
+parser.add_argument("--graph", default="platforms", choices=("platforms", "blocks"), help="where the moves on offer come from")
 for knob in ("width", "narrow", "hard", "neo", "bypass"):
     parser.add_argument(f"--{knob}", type=float, help=f"sprawl course setting (default: the task's own)")
 args = parser.parse_args()
@@ -51,40 +64,61 @@ _, env_options = run_options.load(args.run)
 knobs = {k: getattr(args, k) for k in ("width", "narrow", "hard", "neo", "bypass") if getattr(args, k) is not None}
 if "width" in knobs:
     knobs["width"] = int(knobs["width"])
-env = MinecraftEnv(task=args.task, task_kwargs=knobs, **env_options)
+if args.graph == "blocks" and args.model != "blocks":
+    parser.error("--graph blocks needs --model blocks: the model fitted to facts only knows the generator's moves")
+env = MinecraftEnv(task=args.task, task_kwargs=knobs | {"from_blocks": args.graph == "blocks"}, **env_options)
 policy = PPO.load(f"runs/{args.run}/model", device="cpu")
-saved = Path("runs") / args.run / ("planner.json" if args.task == "sprawl" else f"planner_{args.task}.json")
+suffix = "" if args.task == "sprawl" else f"_{args.task}"
+saved = Path("runs") / args.run / (f"planner{suffix}.json" if args.model == "facts" else f"blocks{suffix}_{args.graph}.npz")
+describe = planner.describe if args.model == "facts" else blockplan.describe
+with_facts = args.graph == "platforms"                 # the named facts exist only for the generator's moves
 
 if args.refit or not saved.exists():
     env.task.router = planner.scattered
-    rows, made, course = [], [], []
+    both = lambda task, a, b, came: (planner.describe(task, a, b, came) if with_facts else None,
+                                     blockplan.describe(task, a, b, came) if args.model == "blocks" else None)
+    facts, views, made, course = [], [], [], []
     for n in range(args.fit_courses):
-        _, moves, _ = planner.run_course(policy, env, args.fit_seed + n)
-        for row, ok in moves:
-            rows.append(row)
+        _, moves, _ = planner.run_course(policy, env, args.fit_seed + n, describe=both)
+        for (fact_row, view_row), ok in moves:
+            facts.append(fact_row)
+            views.append(view_row)
             made.append(ok)
             course.append(n)
-    rows, made, course = np.array(rows), np.array(made, dtype=float), np.array(course)
+    made, course = np.array(made, dtype=float), np.array(course)
     seen, held = course < args.fit_courses * 4 // 5, course >= args.fit_courses * 4 // 5
-    model = planner.SuccessModel.fit(rows[seen], made[seen])
-    model.save(saved)
+    print(f"success model for {args.run} ({args.model}, moves from the {args.graph}): {int(seen.sum())} moves from "
+          f"{args.fit_courses * 4 // 5} courses on random routes, {made[seen].mean():.2f} of them made")
+    if with_facts:
+        facts = np.array(facts)
+        by_facts = planner.SuccessModel.fit(facts[seen], made[seen])
+    if args.model == "facts":
+        model, rows = by_facts, facts
+        model.save(saved)
+        print("  each fact about a move, how often it was seen, its weight, and the chance that weight alone gives")
+        print("  (a move's chance comes from adding the weights of everything true of it)")
+        for name, weight, count in zip(planner.NAMES, model.weights, rows[seen].sum(0)):
+            if count:
+                alone = f"{1 / (1 + math.exp(-weight)):.2f}" if name in planner.JUMPS + planner.NEOS else "    "
+                print(f"    {name:>22}  {int(count):5d}  {weight:+.2f}  {alone}")
+    else:
+        # The last eighth of the courses it is fitted to are kept out of the fitting itself,
+        # to choose when to stop (see BlockModel.fit); the held-out fifth plays no part.
+        rows = np.array(views)
+        stop = seen & (course >= args.fit_courses * 7 // 10)
+        model, _ = blockplan.BlockModel.fit(rows[seen & ~stop], made[seen & ~stop], rows[stop], made[stop])
+        model.save(saved)
 
-    print(f"success model for {args.run}: {int(seen.sum())} moves from {args.fit_courses * 4 // 5} courses on random routes")
-    print("  each fact about a move, how often it was seen, its weight, and the chance that weight alone gives")
-    print("  (a move's chance comes from adding the weights of everything true of it)")
-    for name, weight, count in zip(planner.NAMES, model.weights, rows[seen].sum(0)):
-        if count:
-            alone = f"{1 / (1 + math.exp(-weight)):.2f}" if name in planner.JUMPS + planner.NEOS else "    "
-            print(f"    {name:>22}  {int(count):5d}  {weight:+.2f}  {alone}")
-
-    # Checked on courses it was not fitted to. Three forecasts: the same
-    # chance for every move, a chance per kind (jump or neo), and the model.
+    # Checked on courses it was not fitted to, against simpler forecasts
     chance = model.chance(rows[held])
-    is_neo = rows[:, [planner.NAMES.index(n) for n in planner.NEOS]].sum(1) > 0
-    by_kind = np.where(is_neo[held], made[seen & is_neo].mean(), made[seen & ~is_neo].mean())
     print(f"  on {int(held.sum())} moves from the other courses, log loss (lower is better):")
     print(f"    one chance for every move  {planner.log_loss(np.full(held.sum(), made[seen].mean()), made[held]):.3f}")
-    print(f"    one chance per kind        {planner.log_loss(by_kind, made[held]):.3f}")
+    if with_facts:
+        is_neo = facts[:, [planner.NAMES.index(n) for n in planner.NEOS]].sum(1) > 0
+        by_kind = np.where(is_neo[held], made[seen & is_neo].mean(), made[seen & ~is_neo].mean())
+        print(f"    one chance per kind        {planner.log_loss(by_kind, made[held]):.3f}")
+    if args.model == "blocks" and with_facts:
+        print(f"    the model fitted to facts  {planner.log_loss(by_facts.chance(facts[held]), made[held]):.3f}")
     print(f"    the model                  {planner.log_loss(chance, made[held]):.3f}")
     print("  the model's chance against what happened, on those moves:")
     for low in (0.0, 0.2, 0.4, 0.6, 0.8, 0.9):
@@ -95,16 +129,18 @@ if args.refit or not saved.exists():
                   f"({int(inside.sum())} moves)")
     print()
 else:
-    model = planner.SuccessModel.load(saved)
+    model = (planner.SuccessModel if args.model == "facts" else blockplan.BlockModel).load(saved)
     print(f"success model for {args.run}: loaded from {saved} ({model.attempts} moves)\n")
 
 routers = {
     "spine": None,
     "fewest moves": planner.fewest,
-    "safest, once": planner.once(planner.safest(model)),
-    "safest": planner.safest(model),
+    "safest, once": planner.once(planner.safest(model, describe)),
+    "safest": planner.safest(model, describe),
 }
 GROUPS = ("all", "no neo on the spine", "neo on the spine, a way round", "neo on the spine, no way round")
+if args.graph == "blocks":                             # moves read from the blocks have no kinds
+    GROUPS = ("all",)
 no_neo = lambda a, b, came: math.inf if env.task.edges[a][b][0] == "neo" else 1.0      # for "is there a way round"
 
 won = {name: np.zeros(args.episodes, dtype=bool) for name in routers}
@@ -114,17 +150,17 @@ stats = {name: {"moves": 0, "neo": 0, "differs": 0, "timeouts": 0} for name in r
 for name, router in routers.items():
     env.task.router = router
     for n in range(args.episodes):
-        info, _, first = planner.run_course(policy, env, args.first_seed + n)
+        info, _, first = planner.run_course(policy, env, args.first_seed + n, describe=lambda *move: None)
         task = env.task
         won[name][n] = info["is_success"]
         kinds = [task.edges[a][b][0] for a, b in zip(first, first[1:])]
         s = stats[name]
         s["moves"] += len(kinds)
         s["neo"] += "neo" in kinds
-        chance[name][n] = planner.route_chance(model, task, first)
+        chance[name][n] = planner.route_chance(model, task, first, describe=describe)
         s["differs"] += first != task.spine
         s["timeouts"] += (not info["is_success"]) and (not info["dead"])
-        if name == "spine":
+        if name == "spine" and len(GROUPS) > 1:
             if "neo" not in kinds:
                 group[n] = GROUPS[1]
             else:
@@ -134,7 +170,8 @@ for name, router in routers.items():
 group = np.array(group)
 
 N = args.episodes
-print(f"{args.run} on {args.task}{' ' + str(knobs) if knobs else ''}, {N} courses")
+print(f"{args.run} on {args.task}{' ' + str(knobs) if knobs else ''}, {N} courses"
+      + ("" if (args.model, args.graph) == ("facts", "platforms") else f" (model: {args.model}, moves from the {args.graph})"))
 print("  courses finished, by how the route was chosen:")
 print(f"    {'':>13}  " + "  ".join(f"{g:>30}" for g in GROUPS))
 print(f"    {'courses':>13}  " + "  ".join(f"{int((group == g).sum()) if g != 'all' else N:>30}" for g in GROUPS))

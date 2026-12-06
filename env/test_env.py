@@ -1280,6 +1280,116 @@ def test_planner():
     assert differ > 5
 
 
+def test_blockplan_read():
+    import blockplan
+    # A hand-made world: a 3x3 pad with a path running on from it, a wall on the path, and a 1x1 two blocks off the pad
+    blocks = np.zeros((16, 8, 16), dtype=np.int8)
+    blocks[:, 0, :] = LAVA
+    blocks[2:5, 2, 2:5] = STONE                              # the pad
+    blocks[5:12, 2, 3] = STONE                               # the path: x 5..11 at z 3
+    blocks[8:10, 3:6, 3] = STONE                             # a wall 2 long on it
+    blocks[3, 3, 7] = STONE                                  # the 1x1, a block higher, 2 of air from the pad
+    blocks[13, 2, 12] = STONE                                # too far from everything
+    surfaces, edges = blockplan.read(blocks)
+    cells = lambda boxes: {(x, z, b[4]) for b in boxes for x in range(b[0], b[1] + 1) for z in range(b[2], b[3] + 1)}
+    found = {frozenset(cells(boxes)): i for i, boxes in enumerate(surfaces)}
+    pad = found[frozenset({(x, z, 2) for x in range(2, 5) for z in range(2, 5)} | {(x, 3, 2) for x in range(5, 8)})]
+    landing = found[frozenset({(10, 3, 2), (11, 3, 2)})]
+    single = found[frozenset({(3, 7, 3)})]
+    alone = found[frozenset({(13, 12, 2)})]
+    wall_top = found[frozenset({(8, 3, 5), (9, 3, 5)})]
+    assert len(surfaces) == 5
+    assert surfaces[pad][0] == (2, 4, 2, 4, 2)               # the biggest box of the pad's surface is the pad
+    assert edges[pad][landing] == ("move", {"reach": 2.0, "rise": 0})      # the neo: 2 blocks, with the wall in them
+    assert edges[landing][pad][1]["reach"] == 2.0
+    assert edges[pad][single] == ("move", {"reach": 2.0, "rise": 1}) and edges[single][pad][1]["rise"] == -1
+    assert not edges[alone] and not edges[wall_top] and wall_top not in edges[pad]     # 3 up is not a move
+    # the diamond is not ground, and neither is the block under it
+    blocks[3, 3, 3] = DIAMOND
+    surfaces, _ = blockplan.read(blocks)
+    assert not any((3, 3) in {(x, z) for b in boxes for x in range(b[0], b[1] + 1) for z in range(b[2], b[3] + 1)}
+                   for boxes in surfaces if boxes[0][4] in (2, 3) and boxes[0][:4] != (3, 3, 7, 7))
+
+    # On scatter courses: every platform of the generator is inside one surface, and every move of
+    # the generator is a candidate. The task then runs on what was read.
+    plain = MinecraftEnv(task="scatter", grid="front", grid_frame="agent")
+    env = MinecraftEnv(task="scatter", grid="front", grid_frame="agent", action_repeat=1,
+                       task_kwargs={"from_blocks": True, "router": fewest_moves})
+    more = 0
+    for seed in range(40):
+        plain.reset(seed=seed)
+        env.reset(seed=seed)
+        task, gen = env.task, plain.task
+        assert np.array_equal(env.blocks, plain.blocks)
+        def holding(box):
+            return next(i for i, boxes in enumerate(task.areas)
+                        if any(b[4] == box[4] and b[0] <= box[0] <= b[1] and b[2] <= box[2] <= b[3] for b in boxes))
+        at = [holding(box) for box in gen.nodes]
+        assert at[0] == 0 and at[gen.goal_node] == task.goal_node and task.node_under(env) == 0
+        assert all(at[a] == at[b] or at[b] in task.edges[at[a]] for a in gen.edges for b in gen.edges[a])
+        more += sum(len(out) for out in task.edges.values()) > sum(len(out) for out in gen.edges.values())
+        assert task.route == fewest_moves(task, 0) and len(env.waypoints) == len(task.route)
+        put_on(env, task.nodes[task.route[1]])
+        env.step(act(env))
+        assert env.waypoint_index == 1 and task.at == task.route[1]
+    assert more > 30                                         # and more moves are on offer than the generator's
+
+
+def test_blockplan_view():
+    import blockplan
+    env = MinecraftEnv(task="scatter", grid="front", grid_frame="agent")
+    size = len(blockplan.AHEAD) * len(blockplan.SIDE)
+    for seed in range(20):
+        env.reset(seed=seed)
+        task = env.task
+        top = blockplan.top_of(env.blocks)
+        for a, b in zip(task.spine, task.spine[1:]):
+            row = blockplan.describe(task, a, b, (1, 0))
+            assert row.shape == (size + blockplan.EXTRAS,) and np.all(np.abs(row[:size]) <= 1)
+            grid = row[:size].reshape(len(blockplan.AHEAD), len(blockplan.SIDE))
+            assert grid[2, 6] == 0.0                         # the block stood on is level with itself
+            # the same move in a world with x and z swapped looks the same, mirrored
+            flipped = blockplan.top_of(env.blocks.transpose(2, 1, 0))
+            x0, x1, z0, z1, y = task.nodes[b]
+            dst = ((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2)
+            src = min(((min(max(math.floor(dst[0]), q[0]), q[1]) + 0.5, q[4] + 1.0, min(max(math.floor(dst[2]), q[2]), q[3]) + 0.5)
+                       for q in task.areas[a]), key=lambda c: math.hypot(c[0] - dst[0], c[2] - dst[2]))
+            assert np.allclose(row, blockplan.view(top, src, dst, (1, 0)))
+            other = blockplan.view(flipped, src[::-1], dst[::-1], (0, 1))
+            assert np.allclose(blockplan.mirrored([row])[0], other)
+            assert np.allclose(blockplan.mirrored(blockplan.mirrored([row]))[0], row)
+    standing = blockplan.view(top, src, dst, None)
+    assert tuple(standing[-3:]) == (0.0, 0.0, 0.0) and tuple(row[-3:]) != (0.0, 0.0, 0.0)
+
+
+def test_block_model():
+    import tempfile
+
+    import blockplan
+    import planner
+    # Moves that are made exactly when nothing stands 3 blocks ahead: learned from the picture alone
+    rng = np.random.default_rng(0)
+    size = len(blockplan.AHEAD) * len(blockplan.SIDE)
+    rows = rng.choice([-1.0, 0.0], size=(1200, size + blockplan.EXTRAS))
+    wall = rng.random(1200) < 0.5
+    rows[:, 5 * len(blockplan.SIDE) + 6] = np.where(wall, 1.0, -1.0)
+    made = (~wall).astype(float)
+    model, loss = blockplan.BlockModel.fit(rows[:800], made[:800], rows[800:1000], made[800:1000], epochs=40)
+    chance = model.chance(rows[1000:])
+    assert loss < 0.1 and np.all((chance > 0.5) == (made[1000:] > 0.5)) and model.attempts == 800
+    assert 0.0 < float(model.chance(rows[0])) < 1.0
+    with tempfile.TemporaryDirectory() as folder:
+        model.save(f"{folder}/m.npz")
+        again = blockplan.BlockModel.load(f"{folder}/m.npz")
+    assert np.allclose(again.chance(rows[1000:]), chance) and again.attempts == 800
+    # and it plugs into the route search
+    env = MinecraftEnv(task="scatter", grid="front", grid_frame="agent", task_kwargs={"from_blocks": True})
+    env.reset(seed=0)
+    route = planner.safest(model, blockplan.describe)(env.task, 0)
+    assert route[0] == 0 and route[-1] == env.task.goal_node
+    assert 0.0 <= planner.route_chance(model, env.task, route, describe=blockplan.describe) <= 1.0
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)

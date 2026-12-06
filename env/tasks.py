@@ -798,6 +798,9 @@ class SprawlTask(ChainTask):
     neo      chance that a row is a neo
     bypass   chance that a neo has a lane of jumps beside it
     band     how far to either side of the start pad's middle platforms are placed
+    from_blocks  forget the generator's platforms once the course is built, and
+             use what blockplan.read() finds in the blocks: surfaces for nodes,
+             candidate moves for edges (no kinds, and not all of them possible)
     start_anywhere  chance that the episode starts standing on some other platform
              the diamond can be reached from, not on the start pad (for training:
              a route is several moves and a miss ends it, so the later moves of a
@@ -806,10 +809,10 @@ class SprawlTask(ChainTask):
     """
 
     def __init__(self, rows=(4, 6), width=3, narrow=0.3, hard=0.3, neo=0.2, bypass=0.6, band=6, router=None,
-                 off_route=0.0, start_anywhere=0.0, **kwargs):
+                 off_route=0.0, start_anywhere=0.0, from_blocks=False, **kwargs):
         kwargs.setdefault("neo_len", (1, 2))
         super().__init__(neo=neo, **kwargs)
-        self.start_anywhere = start_anywhere
+        self.start_anywhere, self.from_blocks = start_anywhere, from_blocks
         self.rows = (rows, rows) if isinstance(rows, int) else tuple(rows)
         self.width, self.narrow, self.hard, self.bypass, self.band = width, narrow, hard, bypass, band
         self.router = self.random_route if router == "random" else router
@@ -993,6 +996,9 @@ class SprawlTask(ChainTask):
             env.fill(x0, x1 + 1, y + 1, y + 1 + self.WALL_HEIGHT, z0, z1 + 1, STONE)
         env.blocks[course["diamond"]] = DIAMOND
         env.goal = course["diamond"]
+        self.blocks = env.blocks
+        if self.from_blocks:
+            self._read_blocks()
         start = 0
         if self.start_anywhere and rng.random() < self.start_anywhere:
             leads = {self.goal_node}                          # the platforms the diamond can be reached from
@@ -1012,6 +1018,31 @@ class SprawlTask(ChainTask):
         self.strays, self._fine, self._rng = 0, 0.0, rng
         route = self.router(self, start) if self.router else None
         self._set_route(env, route or (self.spine if start == 0 else self._fewest(start)))
+
+    def _read_blocks(self):
+        """Replace the generator's platforms and moves with those read from
+        the blocks. The surface holding the start pad becomes node 0; the
+        spine is the generator's, in surfaces."""
+        import blockplan
+        surfaces, edges = blockplan.read(self.blocks)
+
+        def holding(box):
+            x0, _, z0, _, y = box
+            return next(i for i, boxes in enumerate(surfaces)
+                        if any(b[4] == y and b[0] <= x0 <= b[1] and b[2] <= z0 <= b[3] for b in boxes))
+
+        first = holding(self.nodes[0])
+        swap = {0: first, first: 0}
+        order = [swap.get(i, i) for i in range(len(surfaces))]             # new index -> index in what read() gave
+        new = {old: i for i, old in enumerate(order)}
+        spine = [new[holding(self.nodes[i])] for i in self.spine]
+        self.spine = [n for k, n in enumerate(spine) if k == 0 or n != spine[k - 1]]
+        self.goal_node = self.spine[-1]
+        self.areas = [list(surfaces[old]) for old in order]
+        self.nodes = [boxes[0] for boxes in self.areas]
+        self.edges = {new[a]: {new[b]: move for b, move in out.items()} for a, out in edges.items()}
+        self.neo_of, self.neo_way = {}, {}
+        assert all(b in self.edges[a] for a, b in zip(self.spine, self.spine[1:]))
 
     def _fewest(self, here):
         """The route with the fewest moves from platform `here` to the last pad."""

@@ -155,10 +155,12 @@ def fewest(task, here):
     return _search(task, here, lambda a, b, came: 1.0)[0]
 
 
-def safest(model):
-    """Router: the route the model gives the best chance of going to plan."""
+def safest(model, describe=describe):
+    """Router: the route the model gives the best chance of going to plan.
+    describe turns a move into the row the model reads (this module's, or
+    blockplan.describe for a model that reads the blocks)."""
     def router(task, here):
-        return _search(task, here, lambda a, b, came: -math.log(max(model.chance(describe(task, a, b, came)), 1e-9)))[0]
+        return _search(task, here, lambda a, b, came: -math.log(max(float(model.chance(describe(task, a, b, came))), 1e-9)))[0]
     return router
 
 
@@ -174,7 +176,7 @@ def once(router):
     return lambda task, here: router(task, here) if here == 0 and task.came is None else None
 
 
-def route_chance(model, task, route, came=None):
+def route_chance(model, task, route, came=None, describe=describe):
     """The model's chance that every move of a route is made."""
     chance = 1.0
     for a, b in zip(route, route[1:]):
@@ -183,7 +185,7 @@ def route_chance(model, task, route, came=None):
     return chance
 
 
-def run_course(policy, env, seed, deterministic=True):
+def run_course(policy, env, seed, deterministic=True, describe=describe):
     """One episode on a sprawl course. Returns (info of the last step, moves,
     first route), where moves has one (describe() row, made) per move the
     player was sent on: made is whether the next platform it stood on was the

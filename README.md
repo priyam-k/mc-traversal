@@ -15,6 +15,7 @@ parkour between them. A Fabric mod runs the policy in the real game.
 - `curriculum.py` — backward curriculum: episodes start from the end of the demo, then earlier as the policy succeeds
 - `planner.py` — route choice on courses with more than one way through: a success model fitted to the policy's own attempts, and a search for the route most likely to go to plan
 - `plan_eval.py` — fits that model for a run, then compares ways of choosing the route on the same courses
+- `blockplan.py` — the same from the blocks alone: finds the surfaces and the moves on offer in a block array, and prices a move with a small network that reads a height map of the ground around it
 - `clone.py` — cloning term: nudges the policy toward the demo's keys at the points the curriculum has not reached yet
 
 ## Plan
@@ -40,5 +41,6 @@ uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penal
 uv run train.py --task mixsprawl --init ppo_mix_2t_fine_seed0 --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # diagonals, and sprawl courses on random routes
 uv run plan_eval.py ppo_mix_2t_fine_seed0             # fit a route planner to a policy and test it on sprawl courses
 uv run plan_eval.py ppo_mix_2t_fine_seed0 --task scatter   # the same on scatter courses: platforms in every direction, two separate routes or more
+uv run plan_eval.py ppo_mixscatter_seed0 --task scatter --model blocks --graph blocks --fit-courses 8000   # plan from the blocks alone
 uv run back_points.py ppo_mixback_t50_seed0 47,41,33,20,0   # success on the 3-block neo from points of the demo
 ```
