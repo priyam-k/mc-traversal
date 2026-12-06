@@ -1004,6 +1004,34 @@ def test_sprawl_router():
     assert replanned > 20
 
 
+def test_planner():
+    import planner
+    # The success model finds the chances behind the attempts it is shown
+    rng = np.random.default_rng(0)
+    easy, hard = np.zeros(len(planner.NAMES)), np.zeros(len(planner.NAMES))
+    easy[planner.NAMES.index("jump +0, gap 1")] = 1
+    hard[planner.NAMES.index("neo, wall 2")] = 1
+    made = np.concatenate([rng.random(400) < 0.9, rng.random(400) < 0.3])
+    model = planner.SuccessModel.fit([easy] * 400 + [hard] * 400, made)
+    assert abs(model.chance(easy) - 0.9) < 0.04 and abs(model.chance(hard) - 0.3) < 0.06
+    # Routes are real ones; none has fewer moves than fewest(), none the model likes better than safest()
+    env = MinecraftEnv(task="sprawl", grid="front", grid_frame="agent")
+    differ = 0
+    for seed in range(100):
+        env.reset(seed=seed)
+        task = env.task
+        short, safe = planner.fewest(task, 0), planner.safest(model)(task, 0)
+        for route in (short, safe):
+            assert route[0] == 0 and route[-1] == task.goal_node
+            assert all(b in task.edges[a] for a, b in zip(route, route[1:]))
+        assert len(short) <= min(len(task.spine), len(safe))
+        chances = [planner.route_chance(model, task, route) for route in (safe, short, task.spine)]
+        assert chances[0] >= max(chances) - 1e-9
+        differ += safe != short
+        assert planner.once(planner.fewest)(task, 0) == short and planner.once(planner.fewest)(task, 1) is None
+    assert differ > 5
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)
