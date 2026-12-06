@@ -1017,6 +1017,57 @@ def test_diagonal_jumps_are_possible():
     assert checked == 18 and stacked == 5                    # 4 going up, 7 level, 7 going down
 
 
+def test_diagonal_neo():
+    env = MinecraftEnv(task="dneos", action_repeat=1, grid="front", grid_frame="agent")
+    seen = passed = 0
+    for seed in range(30):
+        env.reset(seed=seed)
+        task = env.task
+        for k, steps, m in task.stairs:
+            assert task.kinds[k] == "dneo" and task.pads[k] in steps
+            (sx, sy, sz), = [cell for cell, link in task.stacks if link == k]
+            x0, x1, z0, z1, y = steps[m]
+            assert x0 <= sx <= x1 and z0 <= sz <= z1 and sy == y          # the stack is on one block of step m
+            assert np.all(env.blocks[sx, y:y + 3, sz] == STONE)
+            for i, (a0, a1, b0, b1, by) in enumerate(steps):              # two blocks of stone each, open above
+                assert (a1 - a0 + 1) * (b1 - b0 + 1) == 2 and by == y
+                assert np.all(env.blocks[a0:a1 + 1, y, b0:b1 + 1] == STONE)
+                if i != m and (i < len(steps) - 1 or k < len(task.pads) - 1):
+                    assert np.all(env.blocks[a0:a1 + 1, y + 1:y + 3, b0:b1 + 1] == AIR)
+            # Each step is one block along and one to the side of the one before
+            mids = [((a0 + a1 + 1) / 2, (b0 + b1 + 1) / 2) for a0, a1, b0, b1, _ in steps]
+            hx, hz = mids[1][0] - mids[0][0], mids[1][1] - mids[0][1]
+            assert abs(hx) == abs(hz) == 1.0 and all(
+                (c[0] - b[0], c[1] - b[1]) == (hx, hz) for b, c in zip(mids, mids[1:]))
+            # It can be passed: from the step before the stack, walk up the diagonal and jump once
+            yaw = math.degrees(math.atan2(-hx, hz))
+            a0, a1, b0, b1, _ = steps[m - 1]
+            blocks = env.blocks.copy()
+
+            def gets_past(x, z, run):
+                env.blocks[:] = blocks
+                env.set_player_state({"pos": [x, y + 1.0, z], "vel": [0.0, RESTING_VY, 0.0], "yaw": yaw, "pitch": 0.0,
+                                      "on_ground": True, "sprinting": False, "sneaking": False, "height": 1.8,
+                                      "fall_distance": 0.0, "hit_wall": False, "jump_delay": 0})
+                for t in range(60):
+                    if env.dead:
+                        return False
+                    if t <= run or not env.on_ground:
+                        env._tick(0.0, 0.0, 1, 0, t == run, False, False, False, False)
+                    else:
+                        env._tick(0.0, 0.0, 0, 0, False, False, True, False, False)
+                return any(task._standing_on(env, later) for later in steps[m + 1:])
+
+            starts = [(a0 + 0.5 + i, b0 + 0.5 + j) for i in range(a1 - a0 + 1) for j in range(b1 - b0 + 1)]
+            passed += any(gets_past(x, z, run) for x, z in starts for run in range(16))
+            seen += 1
+            env.reset(seed=seed)
+    assert seen > 25 and passed == seen
+    env = chain_env()                                        # off by default
+    env.reset(seed=0)
+    assert env.task.stairs == [] and "dneo" not in env.task.kinds
+
+
 def fewest_moves(task, at):
     """A router for the tests: the route with the fewest moves."""
     back, queue = {at: None}, [at]

@@ -55,6 +55,8 @@ def link_groups(course, i):
     if k == len(pads):
         return [("diamond, after a", kinds[-1])]
     a, b = pads[k - 1], pads[k]
+    if kinds[k] == "dneo":
+        return [("kind", "diagonal neo")]
     if kinds[k] == "neo":
         x0, x1, z0, z1, _ = course.walls[kinds[:k + 1].count("neo") - 1]
         return [("kind", "neo"), ("neo, wall length", str(max(x1 - x0, z1 - z0) + 1))]
@@ -136,7 +138,7 @@ for n in range(args.episodes):
         obs = env._get_obs()
 
     reached, first_success = first
-    has = "with a neo" if "neo" in course.kinds else "jumps only"
+    has = "with a neo" if "neo" in course.kinds or "dneo" in course.kinds else "jumps only"
     for group in ("all", has):
         courses[group] += 1
         finished[group] += first_success

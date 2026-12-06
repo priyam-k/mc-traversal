@@ -442,6 +442,23 @@ class ChainTask(Task):
                and lets the stack go by, is not. Only jumps that go further
                forward than sideways get one: checked in the simulator, those
                always leave a straight jump with room to spare.
+    dneo       chance that a link is a diagonal neo: a walkway two blocks wide
+               that runs on from the platform as steps, each one block further
+               along and one block to the side, with a stack of two on one
+               block of a step. Seen from above (# walkway, N stack):
+
+                         # #
+                       # #          the next waypoint is the last step
+                     N #
+                   # #
+                 # #
+                 platform
+
+               The steps join corner to corner past the stack, and a player
+               is wider than that, so it has to hop round the stack's corner
+               over the lava. The stack is on either block of its step: on the
+               one further along the diagonal (as drawn) the hop is on the way
+               out of the step, on the other it is on the way in.
     touch_distance  how close (seen from above, to the diamond's middle) counts
                as reaching it. Right up against it is 0.8.
     """
@@ -451,12 +468,12 @@ class ChainTask(Task):
     STACK_HEIGHT = 2    # blocks stacked on the block beside a take-off (see `stack`)
 
     def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
-                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, touch_distance=1.3):
+                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, dneo=0.0, touch_distance=1.3):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
-        self.neo, self.neo_len, self.diag, self.stack = neo, tuple(neo_len), diag, stack
+        self.neo, self.neo_len, self.diag, self.stack, self.dneo = neo, tuple(neo_len), diag, stack, dneo
         self.touch_distance = touch_distance
 
     def _layout(self, env, rng):
@@ -466,7 +483,9 @@ class ChainTask(Task):
             pads     where the player stands: the start pad, then one per link
             stacks   the block each stack stands on, as (x, y, z), and the link it belongs to
             kinds    "start", then "jump" or "neo" for each link
-            paths    the whole strip of each neo (run-up, under the wall, landing)
+            paths    the whole strip of each neo (run-up, under the wall, landing),
+                     and every step of each diagonal neo
+            stairs   for each diagonal neo: (link, its steps in order, which step has the stack)
             walls    the path blocks each wall stands on
             ways     the direction each neo runs in, as (dx, dz)
             diamond  the diamond's block"""
@@ -476,7 +495,7 @@ class ChainTask(Task):
         x0, z0 = int(rng.integers(1, X - 4)), int(rng.integers(1, Z - 4))
         y = int(rng.integers(0, top + 1))
         pads, kinds, paths, walls, ways = [(x0, x0 + 2, z0, z0 + 2, y)], ["start"], [], [], []
-        stacks = []
+        stacks, stairs = [], []
         taken = [pads[0]]                                    # ground covered so far, one box per link
         directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
         d = directions[int(rng.integers(4))]
@@ -495,7 +514,30 @@ class ChainTask(Task):
             across = (pz0, pz1) if d[0] else (px0, px1)      # and sideways to it
             forward = d[0] + d[1] > 0
 
-            if self.neo > 0 and rng.random() < self.neo:
+            if self.dneo and y + self.STACK_HEIGHT <= Y - 1 and rng.random() < self.dneo:
+                # Steps joined onto the previous platform: one or two, the one with the stack, one or two more
+                before, after = int(rng.integers(1, 3)), int(rng.integers(1, 3))
+                turn = 1 if rng.random() < 0.5 else -1               # which side the steps move off to
+                c = across[0] + int(rng.integers(across[1] - across[0] + 1))
+                steps = []
+                for i in range(before + 1 + after + (1 if last else 0)):     # the diamond gets a step of its own
+                    a = along[1] + 1 + i if forward else along[0] - 1 - i
+                    lo = min(c + i * turn, c + (i + 1) * turn)
+                    steps.append((a, a, lo, lo + 1, y) if d[0] else (lo, lo + 1, a, a, y))
+
+                def block(i, lead):                                  # one block of step i: the one further along the diagonal, or the other
+                    a = along[1] + 1 + i if forward else along[0] - 1 - i
+                    b = c + (i + 1) * turn if lead else c + i * turn
+                    return (a, a, b, b, y) if d[0] else (b, b, a, a, y)
+
+                stack = block(before, rng.random() < 0.5)
+                pad = steps[before + after]
+                ground = (min(b[0] for b in steps), max(b[1] for b in steps),
+                          min(b[2] for b in steps), max(b[3] for b in steps), y)
+                diamond = block(len(steps) - 1, True)
+                diamond = (diamond[0], y + 1, diamond[2])
+                kind, joined, wall = "dneo", True, None
+            elif self.neo > 0 and rng.random() < self.neo:
                 # A path joined straight onto the previous platform: run-up, wall, landing
                 n = self.neo_len[int(rng.integers(len(self.neo_len)))]
                 c = across[0] + int(rng.integers(across[1] - across[0] + 1))
@@ -581,8 +623,11 @@ class ChainTask(Task):
                 paths.append(ground)
                 walls.append(wall)
                 ways.append(d)
+            elif kind == "dneo":
+                paths.extend(steps)
+                stairs.append((k, steps, before))
         return {"pads": pads, "kinds": kinds, "paths": paths, "walls": walls, "ways": ways, "diamond": diamond,
-                "stacks": [((box[0], box[4], box[2]), k) for box, k in stacks]}
+                "stacks": [((box[0], box[4], box[2]), k) for box, k in stacks], "stairs": stairs}
 
     def build(self, env, rng):
         X, _, Z = env.size
@@ -597,7 +642,7 @@ class ChainTask(Task):
             env.fill(x0, x1 + 1, y, y + 1, z0, z1 + 1, STONE)
         for x0, x1, z0, z1, y in self.walls:
             env.fill(x0, x1 + 1, y + 1, y + 1 + self.WALL_HEIGHT, z0, z1 + 1, STONE)
-        self.stacks = course["stacks"]
+        self.stacks, self.stairs = course["stacks"], course["stairs"]
         for (x, y, z), _ in self.stacks:
             env.fill(x, x + 1, y, y + 1 + self.STACK_HEIGHT, z, z + 1, STONE)
         env.blocks[course["diamond"]] = DIAMOND
@@ -1156,6 +1201,7 @@ TASKS = {
     "mixback": partial(MixTask, ("chain", "neos3", "neo3back"), (0.25, 0.25, 0.5)),
     "diag": partial(ChainTask, diag=1.0),                   # every jump corner to corner
     "diagstack": partial(ChainTask, diag=1.0, stack=1.0),   # and a stack beside the take-off wherever one fits
+    "dneos": partial(ChainTask, jumps=(1, 2), dneo=1.0),    # diagonal neos only: one or two in a row
     "sprawl": SprawlTask,                                   # several routes; a planner picks one
     # For training: random routes, planned again after an off-route landing, which costs 1
     "sprawlr": partial(SprawlTask, router="random", off_route=1.0),
