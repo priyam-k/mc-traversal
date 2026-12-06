@@ -17,6 +17,7 @@ To add a task (parkour, bridging, ...), subclass Task and add it to TASKS.
 
 from __future__ import annotations
 
+import heapq
 import math
 from functools import partial
 
@@ -704,6 +705,12 @@ class SprawlTask(ChainTask):
         at      the platform the player last stood on
         came    the direction (dx, dz) it got there in, None before its first move
 
+    router   see above; "random" for a different route each time (for training:
+             the player is sent over every kind of move, not only good routes)
+    off_route  taken off the reward each time the player lands on a platform
+             other than the one it was sent to, also one further along its
+             route. The shaping cannot say this: it only measures the distance
+             left, so a shortcut that works looks like plain progress.
     rows     rows after the start pad, counting the last one, or (fewest, most)
     width    most platforms in a row
     narrow   chance that a row is a single platform
@@ -713,12 +720,14 @@ class SprawlTask(ChainTask):
     band     how far to either side of the start pad's middle platforms are placed
     """
 
-    def __init__(self, rows=(4, 6), width=3, narrow=0.3, hard=0.3, neo=0.2, bypass=0.6, band=6, router=None, **kwargs):
+    def __init__(self, rows=(4, 6), width=3, narrow=0.3, hard=0.3, neo=0.2, bypass=0.6, band=6, router=None,
+                 off_route=0.0, **kwargs):
         kwargs.setdefault("neo_len", (1, 2))
         super().__init__(neo=neo, **kwargs)
         self.rows = (rows, rows) if isinstance(rows, int) else tuple(rows)
         self.width, self.narrow, self.hard, self.bypass, self.band = width, narrow, hard, bypass, band
-        self.router = router
+        self.router = self.random_route if router == "random" else router
+        self.off_route = off_route
 
     def _layout(self, env, rng):
         """Lay the course out along u (away from the start) and v (sideways),
@@ -901,6 +910,7 @@ class SprawlTask(ChainTask):
         env.yaw = float(rng.uniform(-180, 180))
 
         self.at, self.came = 0, None
+        self.strays, self._fine, self._rng = 0, 0.0, rng
         route = self.router(self, 0) if self.router else None
         self._set_route(env, route or self.spine)
 
@@ -941,12 +951,45 @@ class SprawlTask(ChainTask):
             return (dx, dz)
         return (dx, 0) if sx >= sz else (0, dz)
 
+    def random_route(self, task, here):
+        """Router: a route drawn at random, by giving every move a random
+        price and taking the cheapest way to the last pad (Dijkstra)."""
+        price = {a: {b: self._rng.exponential() for b in self.edges[a]} for a in self.edges}
+        best, back, queue = {here: 0.0}, {here: None}, [(0.0, here)]
+        while queue:
+            total, a = heapq.heappop(queue)
+            if total > best[a]:
+                continue
+            if a == self.goal_node:
+                route = [a]
+                while back[route[-1]] is not None:
+                    route.append(back[route[-1]])
+                return route[::-1]
+            for b, cost in price[a].items():
+                if total + cost < best.get(b, math.inf):
+                    best[b], back[b] = total + cost, a
+                    heapq.heappush(queue, (total + cost, b))
+        return None
+
+    def outcome(self, env):
+        terminated, success, bonus = super().outcome(env)
+        fine, self._fine = self._fine, 0.0
+        return terminated, success, bonus - fine
+
+    def info(self, env):
+        return {"strays": self.strays}
+
     def update(self, env):
+        k = env.waypoint_index + 1
+        sent_to = self.route[k] if k < len(self.route) else None
         super().update(env)
         here = self.node_under(env)
         if here is None or here == self.at:
             return
         self.at, self.came = here, self.heading(self.at, here)
+        if sent_to is not None and here != sent_to:           # landed somewhere it was not sent
+            self.strays += 1
+            self._fine += self.off_route
         if self.finished(env) or self.router is None:
             return
         if self.route[min(env.waypoint_index, len(self.route) - 1)] != here:   # not where the route said to land
@@ -1078,6 +1121,10 @@ TASKS = {
     "mixback": partial(MixTask, ("chain", "neos3", "neo3back"), (0.25, 0.25, 0.5)),
     "diag": partial(ChainTask, diag=1.0),                   # every jump corner to corner
     "sprawl": SprawlTask,                                   # several routes; a planner picks one
+    # For training: random routes, planned again after an off-route landing, which costs 1
+    "sprawlr": partial(SprawlTask, router="random", off_route=1.0),
+    "chaind": partial(ChainTask, diag=0.3),                 # a chain where about a third of the jumps are diagonal
+    "mixsprawl": partial(MixTask, ("chaind", "neos", "sprawlr"), (0.3, 0.2, 0.5)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }

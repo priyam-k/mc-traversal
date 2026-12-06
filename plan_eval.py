@@ -52,7 +52,7 @@ policy = PPO.load(f"runs/{args.run}/model", device="cpu")
 saved = Path("runs") / args.run / "planner.json"
 
 if args.refit or not saved.exists():
-    env.task.router = planner.scattered(np.random.default_rng(args.fit_seed))
+    env.task.router = planner.scattered
     rows, made, course = [], [], []
     for n in range(args.fit_courses):
         _, moves, _ = planner.run_course(policy, env, args.fit_seed + n)

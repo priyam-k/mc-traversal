@@ -36,6 +36,7 @@ uv run -m pretty ppo_chain_seed0 --respawn 10          # second chances from the
 uv run breakdown.py ppo_chain_seed0 --retries 20      # per-link success, and retries of the links it fails
 uv run train.py --task mixback --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # 3-block neos, from the demo backwards
 uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005 --clone-steps 100   # a 3-block neo specialist
+uv run train.py --task mixsprawl --init ppo_mix_2t_fine_seed0 --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # diagonals, and sprawl courses on random routes
 uv run plan_eval.py ppo_mix_2t_fine_seed0             # fit a route planner to a policy and test it on sprawl courses
 uv run back_points.py ppo_mixback_t50_seed0 47,41,33,20,0   # success on the 3-block neo from points of the demo
 ```

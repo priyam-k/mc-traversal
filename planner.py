@@ -162,13 +162,10 @@ def safest(model):
     return router
 
 
-def scattered(rng):
-    """Router: a different route each time, by giving every move a random
-    price. For gathering attempts at all kinds of move, not for playing well."""
-    def router(task, here):
-        price = {}
-        return _search(task, here, lambda a, b, came: price.setdefault((a, b), rng.exponential()))[0]
-    return router
+def scattered(task, here):
+    """Router: a different route each time (the task's own random routes).
+    For gathering attempts at all kinds of move, not for playing well."""
+    return task.random_route(task, here)
 
 
 def once(router):

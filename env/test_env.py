@@ -1065,6 +1065,43 @@ def test_sprawl_router():
     assert replanned > 20
 
 
+def test_sprawl_off_route():
+    # Landing where it was not sent costs off_route, once; landing where it was sent costs nothing
+    env = MinecraftEnv(task="sprawlr", grid="front", grid_frame="agent", action_repeat=1, shaping="none")
+    assert env.task.off_route == 1.0
+    routes, strayed, skipped = set(), 0, 0
+    for seed in range(60):
+        _, info = env.reset(seed=seed)
+        task = env.task
+        route = list(task.route)
+        routes.add(tuple(route))
+        assert route[0] == 0 and route[-1] == task.goal_node and info["strays"] == 0
+        assert all(b in task.edges[a] for a, b in zip(route, route[1:]))
+        put_on(env, task.nodes[route[1]])
+        _, reward, _, _, info = env.step(act(env))
+        assert abs(reward + env.step_penalty) < 1e-9 and info["strays"] == 0 and task.route == route
+        off = [i for i in range(1, len(task.nodes)) if i not in route and fewest_moves(task, i)]
+        if off:
+            put_on(env, task.nodes[off[0]])
+            _, reward, _, _, info = env.step(act(env))
+            assert abs(reward + env.step_penalty + 1.0) < 1e-9 and info["strays"] == 1
+            assert task.route[0] == off[0]                   # and a new route from there
+            _, reward, _, _, info = env.step(act(env))
+            assert abs(reward + env.step_penalty) < 1e-9 and info["strays"] == 1
+            strayed += 1
+        elif len(route) > 4:                                 # two platforms further along its own route: the same cost
+            put_on(env, task.nodes[route[3]], corner=True)
+            _, reward, _, _, info = env.step(act(env))
+            assert abs(reward + env.step_penalty + 1.0) < 1e-9 and info["strays"] == 1
+            assert task.route == route and env.waypoint_index == 3
+            skipped += 1
+    assert strayed > 20 and skipped > 0 and len(routes) > 50
+    env.reset(seed=3)
+    again = list(env.task.route)
+    env.reset(seed=3)
+    assert env.task.route == again                           # the routes are drawn from the episode's seed
+
+
 def test_planner():
     import planner
     # The success model finds the chances behind the attempts it is shown
