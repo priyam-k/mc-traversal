@@ -425,6 +425,9 @@ class ChainTask(Task):
                than two left out in a row)
     neo        chance that a link is a neo instead of a jump
     neo_len    wall lengths a neo is drawn from, in blocks of path covered
+    diag       chance that a jump is diagonal: the next platform is off to one
+               side with no overlap, so the player jumps corner to corner
+               (see jump_between for how far)
     touch_distance  how close (seen from above, to the diamond's middle) counts
                as reaching it. Right up against it is 0.8.
     """
@@ -433,12 +436,12 @@ class ChainTask(Task):
     WALL_HEIGHT = 3
 
     def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
-                 neo=0.0, neo_len=(1, 2), touch_distance=1.3):
+                 neo=0.0, neo_len=(1, 2), diag=0.0, touch_distance=1.3):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
-        self.neo, self.neo_len = neo, tuple(neo_len)
+        self.neo, self.neo_len, self.diag = neo, tuple(neo_len), diag
         self.touch_distance = touch_distance
 
     def _layout(self, env, rng):
@@ -506,9 +509,22 @@ class ChainTask(Task):
                 else:
                     a1 = along[0] - gap - 1
                     a0 = a1 - length + 1
-                spare = (across[1] - across[0] + 1) - width      # slide sideways, keeping the two in line
-                shift = int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
-                c0 = across[0] + shift
+                if self.diag and rng.random() < self.diag:
+                    # Off to one side: `side` blocks of air across as well as `gap` along
+                    ways_out = [(g, s) for g in range(1, 4) for s in range(g + 1)
+                                if math.hypot(g, s) <= self.max_gap[rise] + CORNER]
+                    gap, side = ways_out[int(rng.integers(len(ways_out)))]
+                    if forward:
+                        a0 = along[1] + gap + 1
+                        a1 = a0 + length - 1
+                    else:
+                        a1 = along[0] - gap - 1
+                        a0 = a1 - length + 1
+                    c0 = across[1] + 1 + side if rng.random() < 0.5 else across[0] - side - width
+                else:
+                    spare = (across[1] - across[0] + 1) - width  # slide sideways, keeping the two in line
+                    shift = int(rng.integers(0, abs(spare) + 1)) * (1 if spare >= 0 else -1)
+                    c0 = across[0] + shift
                 c1 = c0 + width - 1
                 ground = pad = (a0, a1, c0, c1, y) if d[0] else (c0, c1, a0, a1, y)
                 diamond = (pad[0] + 1, y + 1, pad[2] + 1)
@@ -609,32 +625,49 @@ class ChainTask(Task):
         return env.waypoint_index >= len(env.waypoints)
 
 
+CORNER = 0.25       # how much further a diagonal jump reaches than a straight one: see jump_between
+
+
 def jump_between(a, b, max_gap):
-    """The straight jump from platform a to platform b, or None if there is
-    none inside the sizes training uses. Platforms are (x0, x1, z0, z1, y).
-    A straight jump crosses air along one axis while the two overlap along
-    the other. max_gap maps the rise (-1, 0, 1) to the widest gap allowed.
+    """The jump from platform a to platform b, or None if there is none
+    inside the sizes training uses. Platforms are (x0, x1, z0, z1, y).
+    max_gap maps the rise (-1, 0, 1) to the widest gap allowed.
+
+    A straight jump crosses air along one axis while the two platforms overlap
+    along the other. A diagonal jump crosses air along one axis and the two do
+    not overlap along the other: the player goes corner to corner. In the
+    simulator a diagonal jump is about as hard as a straight one whose gap is
+    the corner-to-corner distance, less a little, because at a corner the
+    player can stand out over the edge both ways. So a diagonal is allowed up
+    to max_gap + CORNER from corner to corner.
+
     Returns what describes the jump:
-        gap, rise     blocks of air crossed, and blocks climbed
+        gap, rise     blocks of air crossed along the longer way, and blocks climbed
+        side          blocks of air crossed the other way (0 for a straight jump)
+        overlap       how many blocks wide the two line up (0 for a diagonal)
+        reach         distance from edge to edge, or corner to corner
         land_along    length of the landing in the direction of the jump
         land_across   its width
-        from_along    length of the take-off platform in that direction (the run-up)
-        overlap       how many blocks wide the two line up"""
+        from_along    length of the take-off platform in that direction (the run-up)"""
     rise = b[4] - a[4]
     if rise not in max_gap:
         return None
     sx = max(b[0] - a[1], a[0] - b[1]) - 1          # air along x; negative: they overlap by that many blocks
     sz = max(b[2] - a[3], a[2] - b[3]) - 1
-    if sx >= 1 and sz < 0:
-        gap, overlap, along = sx, -sz, 0
-    elif sz >= 1 and sx < 0:
-        gap, overlap, along = sz, -sx, 2
+    if max(sx, sz) < 1:
+        return None
+    along = 0 if sx >= sz else 2
+    gap, side = max(sx, sz), min(sx, sz)
+    if side < 0:
+        overlap, side, reach = -side, 0, float(gap)
+        if gap > max_gap[rise]:
+            return None
     else:
-        return None
-    if gap > max_gap[rise]:
-        return None
+        overlap, reach = 0, math.hypot(gap, side)
+        if reach > max_gap[rise] + CORNER:
+            return None
     across = 2 - along
-    return {"gap": gap, "rise": rise, "overlap": overlap,
+    return {"gap": gap, "rise": rise, "side": side, "overlap": overlap, "reach": reach,
             "land_along": b[along + 1] - b[along] + 1, "land_across": b[across + 1] - b[across] + 1,
             "from_along": a[along + 1] - a[along] + 1}
 
@@ -657,14 +690,16 @@ class SprawlTask(ChainTask):
     Which platforms the player is sent over is the route. `router` chooses it:
     a function (task, platform index) -> list of platform indices ending at
     the last one, or None for the route the course was built around (the
-    spine: one platform per row). Waypoints, the shaping and the end
+    spine: from the last pad back through the platform each one was placed
+    ahead of or beside, so every move on it is a straight jump or a neo). Waypoints, the shaping and the end
     condition then work as in ChainTask, along that route. With a router, the
     route is planned again whenever the player lands on a platform that is
     not the next one on it.
 
     Left on the task after build(), for a planner:
         nodes   every platform, (x0, x1, z0, z1, y); 0 is the start pad
-        edges   edges[a][b] = ("jump", what jump_between returns) or ("neo", wall length)
+        edges   edges[a][b] = ("jump", what jump_between returns) or ("neo", wall length);
+                jumps are found between every pair of platforms, straight and diagonal
         goal_node, spine, route
         at      the platform the player last stood on
         came    the direction (dx, dz) it got there in, None before its first move
@@ -695,7 +730,7 @@ class SprawlTask(ChainTask):
         y = int(rng.integers(0, top + 1))
         c = int(rng.integers(S // 2 - 2, S // 2 + 3))
         boxes, neos = [(1, 3, c - 1, c + 1, y)], {}          # neos: landing -> (platform it starts from, wall, whole path)
-        prev, spine = [0], [0]
+        prev, built_from = [0], {}                           # built_from: the platform each one was placed after
         rows = int(rng.integers(self.rows[0], self.rows[1] + 1))
 
         def touches(a, b, clear=1):
@@ -712,7 +747,7 @@ class SprawlTask(ChainTask):
                 wall = (pu1 + 1 + R, pu1 + R + n, c0, c0, py)
                 landing = (pu1 + 1 + R + n, pu1 + 2 * R + n, c0, c0, py)
                 neos[len(boxes)] = (p, wall, (pu1 + 1, pu1 + 2 * R + n, c0, c0, py))
-                spine.append(len(boxes))
+                built_from[len(boxes)] = p
                 row = [len(boxes)]
                 boxes.append(landing)
                 # A lane beside it: small platforms three or four blocks to one side, the first a
@@ -733,7 +768,9 @@ class SprawlTask(ChainTask):
                     chain = [boxes[p]] + lane + [landing]
                     if (all(jump_between(a, b, self.max_gap) for a, b in zip(chain, chain[1:]))
                             and not any(touches(a, b) for a in lane for b in boxes[:-1])):
-                        boxes.extend(lane)
+                        for box in lane:
+                            built_from[len(boxes)] = p if box is lane[0] else len(boxes) - 1
+                            boxes.append(box)
                         row.append(len(boxes) - 1)
                 prev = row
                 continue
@@ -759,7 +796,7 @@ class SprawlTask(ChainTask):
                 return (u0, u0 + length - 1, v0, v0 + width - 1, by + rise)
 
             first = ahead_of(p)
-            spine.append(len(boxes))
+            built_from[len(boxes)] = p
             row = [len(boxes)]
             boxes.append(first)
             if not last and self.width > 1 and rng.random() >= self.narrow:
@@ -767,17 +804,21 @@ class SprawlTask(ChainTask):
                 for k in range(int(rng.integers(1, self.width))):
                     for attempt in range(8):                 # a few tries to find a free spot in the row
                         if k < len(rest):
-                            box = ahead_of(rest[k])
+                            after = rest[k]
+                            box = ahead_of(after)
                         elif attempt < 4:                    # a second platform in line with one from the row before
-                            box = ahead_of(prev[int(rng.integers(len(prev)))])
+                            after = prev[int(rng.integers(len(prev)))]
+                            box = ahead_of(after)
                         else:                                # a sideways jump of 1 or 2 from a platform in the row
-                            m = boxes[row[int(rng.integers(len(row)))]]
+                            after = row[int(rng.integers(len(row)))]
+                            m = boxes[after]
                             hard = rng.random() < self.hard
                             length, width, side = size(hard), size(hard), int(rng.integers(1, 3))
                             v0 = m[3] + 1 + side if rng.random() < 0.5 else m[2] - side - width
                             box = (m[0], m[0] + length - 1, v0, v0 + width - 1, min(max(m[4] + int(rng.integers(-1, 2)), 0), top))
                         if (abs((box[2] + box[3]) / 2 - c) <= self.band
                                 and not any(touches(box, boxes[i]) for i in row)):
+                            built_from[len(boxes)] = after
                             row.append(len(boxes))
                             boxes.append(box)
                             break
@@ -796,6 +837,12 @@ class SprawlTask(ChainTask):
         for i, (_, wall, _) in neos.items():
             if any(touches(g, wall, clear=2) for j, g in enumerate(ground) if j != i):
                 return None
+
+        # The spine: back from the last pad through the platform each one was placed after
+        spine = [len(boxes) - 1]
+        while spine[-1] != 0:
+            spine.append(built_from[spine[-1]])
+        spine.reverse()
 
         fu, fv, swap = (bool(rng.integers(2)) for _ in range(3))
 
@@ -883,14 +930,16 @@ class SprawlTask(ChainTask):
         return None
 
     def heading(self, a, b):
-        """The direction (dx, dz) of the move from platform a to platform b."""
+        """The direction of the move from platform a to platform b: (dx, dz),
+        each -1, 0 or 1. Both are set for a jump with air to cross both ways."""
         if self.edges[a].get(b, ("", 0))[0] == "neo":
             return self.way
         (ax0, ax1, az0, az1, _), (bx0, bx1, bz0, bz1, _) = self.nodes[a], self.nodes[b]
-        dx, dz = (bx0 + bx1 - ax0 - ax1) / 2, (bz0 + bz1 - az0 - az1) / 2
-        if max(bx0 - ax1, ax0 - bx1) > max(bz0 - az1, az0 - bz1):         # the air between them is along x
-            return (1 if dx > 0 else -1, 0)
-        return (0, 1 if dz > 0 else -1)
+        sx, sz = max(bx0 - ax1, ax0 - bx1) - 1, max(bz0 - az1, az0 - bz1) - 1      # air along each axis
+        dx, dz = (1 if bx0 > ax0 else -1), (1 if bz0 > az0 else -1)
+        if sx >= 1 and sz >= 1:                                # a diagonal: both at once
+            return (dx, dz)
+        return (dx, 0) if sx >= sz else (0, dz)
 
     def update(self, env):
         super().update(env)
@@ -1027,6 +1076,7 @@ TASKS = {
     "neo3spec": partial(MixTask, ("neo3back", "neo3only"), (0.75, 0.25)),
     # Training mix for the 3-block neo: half the episodes practise it from the demo
     "mixback": partial(MixTask, ("chain", "neos3", "neo3back"), (0.25, 0.25, 0.5)),
+    "diag": partial(ChainTask, diag=1.0),                   # every jump corner to corner
     "sprawl": SprawlTask,                                   # several routes; a planner picks one
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up

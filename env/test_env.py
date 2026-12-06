@@ -13,7 +13,7 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
-from .tasks import TASKS, Task
+from .tasks import CORNER, TASKS, Task, jump_between
 
 
 class FlatTask(Task):
@@ -931,6 +931,64 @@ def test_neo_is_possible():
         assert off_path and env.on_ground and env.pos[2] > wall0 + neo    # went around, standing behind it
 
 
+def test_diagonal_layout():
+    env = chain_env(diag=1.0)
+    for seed in range(40):
+        env.reset(seed=seed)
+        pads = env.task.pads
+        for a, b in zip(pads, pads[1:]):
+            jump = jump_between(a, b, env.task.max_gap)
+            assert jump and jump["overlap"] == 0 and jump["reach"] <= env.task.max_gap[jump["rise"]] + CORNER
+    env = chain_env()                                        # without it, every jump is a straight one as before
+    for seed in range(40):
+        env.reset(seed=seed)
+        pads = env.task.pads
+        assert all(jump_between(a, b, env.task.max_gap)["overlap"] >= 1 for a, b in zip(pads, pads[1:]))
+
+
+def test_diagonal_jumps_are_possible():
+    # Every diagonal jump the courses may ask for, from a 1x1 onto a 1x1: sprint at the landing
+    # from the far corner, jump after a few ticks, hold the keys, sneak on landing. Several
+    # run-up lengths in a row have to work, so that a decision every 2 ticks is fine enough.
+    env = chain_env()
+    env.reset(seed=0)
+    X, _, Z = env.size
+    max_gap = env.task.max_gap
+
+    def lands(gap, side, rise, start_in, run):
+        env.blocks[:] = AIR
+        env.fill(0, X, 0, 1, 0, Z, LAVA)
+        bx, by, bz = 8 + 1 + gap, 2 + rise, 8 + 1 + side
+        env.blocks[8, 2, 8] = env.blocks[bx, by, bz] = STONE
+        x = z = 8 + start_in
+        env.set_player_state({"pos": [x, 3.0, z], "vel": [0.0, RESTING_VY, 0.0], "pitch": 0.0,
+                              "yaw": math.degrees(math.atan2(-(bx + 0.5 - x), bz + 0.5 - z)),
+                              "on_ground": True, "sprinting": False, "sneaking": False, "height": 1.8,
+                              "fall_distance": 0.0, "hit_wall": False, "jump_delay": 0})
+        for t in range(run + 60):
+            if env.dead:
+                return False
+            if t > run and env.on_ground:
+                env._tick(0.0, 0.0, 0, 0, False, False, True, False, False)       # landed: sneak
+            else:
+                env._tick(0.0, 0.0, 1, 0, t == run, True, False, False, False)
+        return (env.on_ground and abs(env.pos[1] - (by + 1)) < 1e-3
+                and bx - 0.3 < env.pos[0] < bx + 1.3 and bz - 0.3 < env.pos[2] < bz + 1.3)
+
+    checked = 0
+    for rise in (-1, 0, 1):
+        for gap in range(1, 4):
+            for side in range(gap + 1):
+                jump = jump_between((8, 8, 8, 8, 2), (9 + gap, 9 + gap, 9 + side, 9 + side, 2 + rise), max_gap)
+                assert (jump is not None) == (math.hypot(gap, side) <= max_gap[rise] + CORNER)
+                if jump is None:
+                    continue
+                runs = {run for run in range(14) for start_in in (-0.25, 0.0, 0.25) if lands(gap, side, rise, start_in, run)}
+                assert any({run, run + 1, run + 2} <= runs for run in runs), (rise, gap, side, sorted(runs))
+                checked += 1
+    assert checked == 18                                     # 4 going up, 7 level, 7 going down
+
+
 def fewest_moves(task, at):
     """A router for the tests: the route with the fewest moves."""
     back, queue = {at: None}, [at]
@@ -957,6 +1015,8 @@ def test_sprawl_layout():
         # the spine is a route of real moves from the start pad to the pad with the diamond
         assert task.spine[0] == 0 and task.spine[-1] == task.goal_node and task.route == task.spine
         assert all(b in edges[a] for a, b in zip(task.spine, task.spine[1:]))
+        assert all(kind == "neo" or what["overlap"] >= 1                 # and none of them is a diagonal
+                   for kind, what in (edges[a][b] for a, b in zip(task.spine, task.spine[1:])))
         gx, gy, gz = env.goal
         x0, x1, z0, z1, y = nodes[task.goal_node]
         assert (x1 - x0, z1 - z0) == (2, 2) and (gx, gy, gz) == (x0 + 1, y + 1, z0 + 1) and env.blocks[gx, gy, gz] == DIAMOND
@@ -966,7 +1026,8 @@ def test_sprawl_layout():
             assert i == task.goal_node or np.all(env.blocks[x0:x1 + 1, y + 1:y + 3, z0:z1 + 1] == AIR)
             for b, (kind, what) in edges[i].items():
                 if kind == "jump":
-                    assert 1 <= what["gap"] <= 3 and abs(what["rise"]) <= 1 and what["overlap"] >= 1
+                    assert 1 <= what["gap"] <= 3 and abs(what["rise"]) <= 1
+                    assert what["overlap"] == 0 or (what["side"] == 0 and what["reach"] == what["gap"])
                 else:
                     parent, wall, path = task.neo_of[b]
                     assert parent == i and what == max(wall[1] - wall[0], wall[3] - wall[2]) + 1
