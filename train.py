@@ -1,6 +1,7 @@
 # train.py
 import argparse
 
+import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import CallbackList
 from stable_baselines3.common.env_util import make_vec_env
@@ -57,7 +58,17 @@ parser.add_argument("--clone-steps", type=int, default=0,
                          "curriculum reaches the demo's start (see clone.py). 0 is off; PPO takes 2,560 steps a round")
 parser.add_argument("--clone-window", type=int, default=None,
                     help="clone only the demo points up to this many after the frontier (default: the whole demo)")
+parser.add_argument("--envs", type=int, default=8,
+                    help="environments stepped side by side. A round stays 16,384 decisions, so each gives "
+                         "16,384 / envs of them; more envs gather faster because the policy is run once for all")
+parser.add_argument("--batch-size", type=int, default=64,
+                    help="decisions per gradient step. A round is 10 passes over its 16,384 decisions, so 64 is "
+                         "2,560 steps a round and 256 is 640: much faster, but fewer, larger steps")
 args = parser.parse_args()
+
+# One computation thread: the network is small, and splitting its sums over threads costs more than it
+# saves (a round took 30% longer on four). It also lets several runs share the machine.
+torch.set_num_threads(1)
 
 run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
 
@@ -78,19 +89,20 @@ run_options.save(run_name, args.task, env_options, init=args.init)
 
 env = make_vec_env(
     lambda: MinecraftEnv(task=args.task, **env_options),
-    n_envs=8,
+    n_envs=args.envs,
     seed=args.seed,
     monitor_dir=f"runs/{run_name}",
     monitor_kwargs={"info_keywords": ("is_success",)},
 )
 
+sizes = {"n_steps": 16_384 // args.envs, "batch_size": args.batch_size}
 if args.init:
-    model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1,
+    model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1, **sizes,
                      ent_coef=args.ent_coef, clip_range=args.clip_range, gamma=args.gamma)
     model.set_random_seed(args.seed)
 else:
     model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
-                clip_range=args.clip_range, gamma=args.gamma)
+                clip_range=args.clip_range, gamma=args.gamma, **sizes)
 
 callback = None
 if max(env.env_method("call_task", "demo_points")) > 0:
