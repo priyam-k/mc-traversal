@@ -9,6 +9,12 @@ pretty_ghosts10.mp4/.gif): one solid figure that always takes the policy's
 most likely action, and nine see-through ones that sample their actions from
 the policy, which is how it behaves during training.
 
+--respawn 10 gives the policy up to ten second chances on each layout: when
+it dies it is put back on the last waypoint it reached and carries on. From a
+respawn it samples its actions until it reaches the next waypoint (taking the
+most likely action again from the same spot would mostly fail the same way),
+then goes back to its most likely actions. Only for tasks with waypoints.
+
 The environment is rebuilt from the options train.py saved with the run
 (runs/<run>/env.json), because the policy only makes sense on the observations
 it learned from. --env '{...}' uses other MinecraftEnv options instead.
@@ -36,6 +42,7 @@ from .render import IsoRenderer
 
 FPS = 20                # one frame per game tick
 PAUSE_TICKS = 30        # hold at the end of each episode
+DEATH_TICKS = 12        # hold on a death before the respawn
 GHOST_OPACITY = 0.55    # how solid the sampled attempts look
 FADE_TICKS = 12         # how long a failed attempt takes to fade out
 SPRINT, SNEAK, JUMP = (86, 156, 255), (255, 190, 80), (255, 255, 255)
@@ -51,6 +58,8 @@ parser.add_argument("--episodes", type=int, default=3)
 parser.add_argument("--ghosts", type=int, default=1,
                     help="attempts shown together on each layout: the first takes the policy's most "
                          "likely action each step, the rest sample from it and are drawn see-through")
+parser.add_argument("--respawn", type=int, default=0,
+                    help="second chances per layout: after a death, start again from the last waypoint reached")
 parser.add_argument("--first-seed", type=int, default=20_000, help="seed of the first layout tried")
 parser.add_argument("--include-failures", action="store_true",
                     help="keep failed episodes too (default: successful ones only)")
@@ -80,17 +89,28 @@ class RecordingEnv(MinecraftEnv):
     after every game tick (not just every decision)."""
 
     recording = False
+    deaths = 0
 
     def start_recording(self):
         self.recording = True
+        self.deaths = 0
         self.frames = []
         self._changes = []
         self._capture()
+
+    def respawn(self):
+        for _ in range(DEATH_TICKS):        # stay on the death for a moment
+            self._capture()
+        self.deaths += 1
+        obs = super().respawn()
+        self._capture()
+        return obs
 
     def _capture(self):
         self.frames.append({"pos": tuple(self.pos), "yaw": self.yaw, "pitch": self.pitch,
                             "on_ground": self.on_ground, "sprinting": self.sprinting,
                             "sneaking": self.sneaking, "waypoint": self.waypoint_index,
+                            "deaths": self.deaths, "dead": self.dead,
                             "changes": self._changes})
         self._changes = []
 
@@ -126,13 +146,19 @@ def play(seed, deterministic):
     obs, info = env.reset(seed=seed)
     layout = env.blocks.copy()
     env.start_recording()
+    retrying = None                 # after a respawn: the waypoint it has to pass before it stops sampling
     while True:
-        action, _ = model.predict(obs, deterministic=deterministic)
+        best = deterministic and (retrying is None or env.waypoint_index > retrying)
+        action, _ = model.predict(obs, deterministic=best)
         obs, reward, terminated, truncated, info = env.step(action)
+        if info["dead"] and env.deaths < args.respawn:
+            retrying = env.waypoint_index
+            obs = env.respawn()
+            continue
         if terminated or truncated:
             break
     return {"frames": env.frames, "success": bool(info["is_success"]), "dead": bool(info["dead"]),
-            "blocks": layout, "goal": tuple(env.goal), "waypoints": list(env.waypoints)}
+            "blocks": layout, "goal": tuple(env.goal), "waypoints": list(env.waypoints), "deaths": env.deaths}
 
 
 episodes = []
@@ -149,7 +175,8 @@ while len(episodes) < args.episodes and seed < args.first_seed + 50 * args.episo
         episodes.append({"blocks": attempts[0]["blocks"], "goal": attempts[0]["goal"],
                          "attempts": attempts, "seed": seed})
         longest = max(len(a["frames"]) for a in attempts) - 1
-        print(f"seed {seed}: {wins}/{len(attempts)} reached the goal, "
+        respawns = f"{sum(a['deaths'] for a in attempts)} respawns, " if args.respawn else ""
+        print(f"seed {seed}: {wins}/{len(attempts)} reached the goal, {respawns}"
               f"{sum(a['dead'] for a in attempts)} died, longest {longest} ticks ({longest / FPS:.1f} s)")
     seed += 1
 
@@ -268,6 +295,8 @@ for number, episode in enumerate(episodes, start=1):
                       ("JUMP", not state["on_ground"], JUMP)]
             if waypoints:
                 labels.append((f"WAYPOINT {min(at + 1, len(waypoints))}/{len(waypoints)}", False, WAYPOINT))
+            if args.respawn:
+                labels.append((f"DEATHS {state['deaths']}", state["dead"], BAD))
             if tick == longest - 1:
                 labels.append(("REACHED GOAL", True, GOOD) if attempts[0]["success"] else ("FAILED", True, BAD))
         else:
