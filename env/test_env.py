@@ -1170,6 +1170,28 @@ def test_scatter_layout():
     assert neos > 50 and len(ways) == 4                      # neos, and running all four ways
 
 
+def test_start_anywhere():
+    # Some episodes start on a platform other than the start pad, on a route from there to the diamond
+    env = MinecraftEnv(task="scatterf", grid="front", grid_frame="agent", action_repeat=1)
+    elsewhere = 0
+    for seed in range(80):
+        env.reset(seed=seed)
+        task = env.task
+        start = task.route[0]
+        assert task.at == start and task.came is None and task.node_under(env) == start
+        assert task.route[-1] == task.goal_node and start != task.goal_node
+        assert all(b in task.edges[a] for a, b in zip(task.route, task.route[1:]))
+        assert len(env.waypoints) == len(task.route)
+        elsewhere += start != 0
+        _, _, terminated, _, _ = env.step(act(env))
+        assert not terminated
+    assert 20 < elsewhere < 60
+    env = MinecraftEnv(task="scatter", grid="front", grid_frame="agent", task_kwargs={"start_anywhere": 1.0})
+    for seed in range(20):                                   # with no router: the shortest way from there
+        env.reset(seed=seed)
+        assert env.task.route == fewest_moves(env.task, env.task.route[0]) and env.task.route[0] != 0
+
+
 def test_sprawl_router():
     # The router chooses the route, and is asked again when the player lands off it
     env = MinecraftEnv(task="sprawl", grid="front", grid_frame="agent", action_repeat=1, task_kwargs={"router": fewest_moves})

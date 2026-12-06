@@ -798,12 +798,18 @@ class SprawlTask(ChainTask):
     neo      chance that a row is a neo
     bypass   chance that a neo has a lane of jumps beside it
     band     how far to either side of the start pad's middle platforms are placed
+    start_anywhere  chance that the episode starts standing on some other platform
+             the diamond can be reached from, not on the start pad (for training:
+             a route is several moves and a miss ends it, so the later moves of a
+             route get less practice than the first, and every route would begin
+             with a move off the big start pad)
     """
 
     def __init__(self, rows=(4, 6), width=3, narrow=0.3, hard=0.3, neo=0.2, bypass=0.6, band=6, router=None,
-                 off_route=0.0, **kwargs):
+                 off_route=0.0, start_anywhere=0.0, **kwargs):
         kwargs.setdefault("neo_len", (1, 2))
         super().__init__(neo=neo, **kwargs)
+        self.start_anywhere = start_anywhere
         self.rows = (rows, rows) if isinstance(rows, int) else tuple(rows)
         self.width, self.narrow, self.hard, self.bypass, self.band = width, narrow, hard, bypass, band
         self.router = self.random_route if router == "random" else router
@@ -987,14 +993,38 @@ class SprawlTask(ChainTask):
             env.fill(x0, x1 + 1, y + 1, y + 1 + self.WALL_HEIGHT, z0, z1 + 1, STONE)
         env.blocks[course["diamond"]] = DIAMOND
         env.goal = course["diamond"]
-        x0, _, z0, _, y = self.nodes[0]
-        env.pos = [x0 + 1.5, y + 1.0, z0 + 1.5]
+        start = 0
+        if self.start_anywhere and rng.random() < self.start_anywhere:
+            leads = {self.goal_node}                          # the platforms the diamond can be reached from
+            queue = [self.goal_node]
+            for b in queue:
+                for a in self.edges:
+                    if b in self.edges[a] and a not in leads:
+                        leads.add(a)
+                        queue.append(a)
+            others = sorted(leads - {self.goal_node})
+            start = others[int(rng.integers(len(others)))]
+        x0, x1, z0, z1, y = self.nodes[start]
+        env.pos = [(x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2]
         env.yaw = float(rng.uniform(-180, 180))
 
-        self.at, self.came = 0, None
+        self.at, self.came = start, None
         self.strays, self._fine, self._rng = 0, 0.0, rng
-        route = self.router(self, 0) if self.router else None
-        self._set_route(env, route or self.spine)
+        route = self.router(self, start) if self.router else None
+        self._set_route(env, route or (self.spine if start == 0 else self._fewest(start)))
+
+    def _fewest(self, here):
+        """The route with the fewest moves from platform `here` to the last pad."""
+        back, queue = {here: None}, [here]
+        for a in queue:
+            for b in self.edges[a]:
+                if b not in back:
+                    back[b] = a
+                    queue.append(b)
+        route = [self.goal_node]
+        while back[route[-1]] is not None:
+            route.append(back[route[-1]])
+        return route[::-1]
 
     def _set_route(self, env, route):
         """Send the player along these platforms: the first is where it is now."""
@@ -1459,6 +1489,11 @@ TASKS = {
     "mixstack": partial(MixTask, ("chains", "neos", "sprawlr"), (0.3, 0.2, 0.5)),
     # The same with scatter courses in place of the sprawl ones
     "mixscatter": partial(MixTask, ("chains", "neos", "scatterr"), (0.3, 0.2, 0.5)),
+    # Practice aimed at what the policy still misses: scatter courses with more neos (most have
+    # platforms near the wall there) and starts from any platform, and chains with more stack jumps
+    "scatterf": partial(ScatterTask, router="random", off_route=1.0, neo=0.25, start_anywhere=0.5),
+    "chainx": partial(ChainTask, diag=0.8, stack=1.0, dneo=0.15),
+    "mixfocus": partial(MixTask, ("chainx", "neos", "scatterf"), (0.3, 0.15, 0.55)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
