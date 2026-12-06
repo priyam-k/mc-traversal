@@ -39,7 +39,7 @@ PAUSE_TICKS = 30        # hold at the end of each episode
 GHOST_OPACITY = 0.55    # how solid the sampled attempts look
 FADE_TICKS = 12         # how long a failed attempt takes to fade out
 SPRINT, SNEAK, JUMP = (86, 156, 255), (255, 190, 80), (255, 255, 255)
-GOOD, BAD = (96, 220, 120), (255, 110, 96)
+GOOD, BAD, WAYPOINT = (96, 220, 120), (255, 110, 96), (255, 225, 60)
 
 parser = argparse.ArgumentParser(prog="python -m pretty")
 parser.add_argument("run_name", nargs="?", help="folder name inside runs/, e.g. ppo_parkour_seed5")
@@ -90,7 +90,7 @@ class RecordingEnv(MinecraftEnv):
     def _capture(self):
         self.frames.append({"pos": tuple(self.pos), "yaw": self.yaw, "pitch": self.pitch,
                             "on_ground": self.on_ground, "sprinting": self.sprinting,
-                            "sneaking": self.sneaking,
+                            "sneaking": self.sneaking, "waypoint": self.waypoint_index,
                             "changes": self._changes})
         self._changes = []
 
@@ -102,6 +102,7 @@ class RecordingEnv(MinecraftEnv):
     def _tick(self, *inputs):
         super()._tick(*inputs)
         if self.recording:
+            self.task.update(self)      # step() does this right after the tick; do it now so the frame has the new waypoint
             self._capture()
 
 
@@ -131,7 +132,7 @@ def play(seed, deterministic):
         if terminated or truncated:
             break
     return {"frames": env.frames, "success": bool(info["is_success"]), "dead": bool(info["dead"]),
-            "blocks": layout, "goal": tuple(env.goal)}
+            "blocks": layout, "goal": tuple(env.goal), "waypoints": list(env.waypoints)}
 
 
 episodes = []
@@ -253,10 +254,20 @@ for number, episode in enumerate(episodes, start=1):
                 active.append(state["pos"])
             players.append((state, animator.pose(state), opacity))
 
+        # Waypoints, coloured by how far the first attempt has got: reached,
+        # the one it is heading for, the one after that, and the rest
+        waypoints = attempts[0]["waypoints"]
+        at = players[0][0]["waypoint"]
+        styles = ["done" if i < at else ("current", "next")[i - at] if i - at < 2 else "later"
+                  for i in range(len(waypoints))]
+        markers = list(zip(waypoints, styles))
+
         if len(attempts) == 1:
             state = players[0][0]
             labels = [title, ("SPRINT", state["sprinting"], SPRINT), ("SNEAK", state["sneaking"], SNEAK),
                       ("JUMP", not state["on_ground"], JUMP)]
+            if waypoints:
+                labels.append((f"WAYPOINT {min(at + 1, len(waypoints))}/{len(waypoints)}", False, WAYPOINT))
             if tick == longest - 1:
                 labels.append(("REACHED GOAL", True, GOOD) if attempts[0]["success"] else ("FAILED", True, BAD))
         else:
@@ -270,7 +281,7 @@ for number, episode in enumerate(episodes, start=1):
                 target = np.array(renderer.project(x, y + 1.0, z))
                 camera = target if camera is None else camera + (target - camera) * 0.12
             view = (int(camera[0]) - size[0] // 2, int(camera[1]) - size[1] // 2, *size)
-        image = renderer.frame(backgrounds[lava], blocks, players, lava, labels, view)
+        image = renderer.frame(backgrounds[lava], blocks, players, lava, labels, view, markers)
         encoder.stdin.write(image.tobytes())
     for _ in range(PAUSE_TICKS):
         encoder.stdin.write(image.tobytes())

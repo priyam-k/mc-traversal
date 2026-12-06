@@ -23,6 +23,10 @@ from env.mc_env import AIR, DIAMOND, EYE_HEIGHT, LAVA, SNEAK_EYE_HEIGHT, STONE
 
 SKY_TOP, SKY_BOTTOM = (112, 164, 252), (198, 224, 255)
 FACING_LINE = (40, 70, 255)                 # the blue line of the game's hitbox view
+# Waypoint rings: colour, and radius as a share of half a block's width on screen
+MARKERS = {"done": ((96, 220, 120), 0.26), "current": ((255, 225, 60), 0.44),
+           "next": ((90, 200, 255), 0.34), "later": ((225, 225, 235), 0.22)}
+MARKER_EDGE = (24, 28, 40)
 LAVA_FRAMES = 4
 TILE_WIDTHS = (48, 40, 32, 24, 16, 8)       # half-widths of a block on screen, largest first
 TOP, SIDE_X, SIDE_Z = 1.0, 0.80, 0.62       # brightness of the three visible faces
@@ -262,25 +266,53 @@ class IsoRenderer:
 
     # -- one frame
 
-    def frame(self, background, blocks, players, lava_frame=0, labels=(), view=None):
+    def frame(self, background, blocks, players, lava_frame=0, labels=(), view=None, markers=()):
         """Draw the players and overlays onto a copy of the background.
         players: list of (state, pose, opacity). state is a dict with pos,
         yaw, pitch; pose comes from Animator.pose(); opacity is 0 to 1, and
         anything below 1 is drawn see-through, as a ghost.
         view: (left, top, width, height) to draw only that window of the
-        background (used by the following camera)."""
+        background (used by the following camera).
+        markers: waypoints to mark on the ground, as ((x, y, z), style) with
+        style one of "done", "current", "next", "later"."""
         if view is None:
-            return self._frame(background.copy(), blocks, players, lava_frame, labels)
+            return self._frame(background.copy(), blocks, players, lava_frame, labels, markers)
         left, top, width, height = view
         saved = (self.ox, self.oy, self.size)
         self.ox, self.oy, self.size = self.ox - left, self.oy - top, (width, height)
         try:
             window = background.crop((left, top, left + width, top + height))
-            return self._frame(window, blocks, players, lava_frame, labels)
+            return self._frame(window, blocks, players, lava_frame, labels, markers)
         finally:
             self.ox, self.oy, self.size = saved
 
-    def _frame(self, image, blocks, players, lava_frame, labels):
+    def _draw_markers(self, image, blocks, markers):
+        """Waypoints as flat rings lying on the ground. They are drawn over the
+        world and under the players, and show through blocks in front of them."""
+        draw = ImageDraw.Draw(image)
+        line = max(2, self.hw // 12)
+        for (x, y, z), style in markers:
+            cell = (math.floor(x), math.floor(y), math.floor(z))
+            inside = all(0 <= c < n for c, n in zip(cell, blocks.shape)) and blocks[cell] != AIR
+            cx, cy = self.project(x, y + (1.02 if inside else 0.02), z)      # on top of a block that is in the way
+            colour, size = MARKERS[style]
+            r = self.hw * size
+
+            def ring(radius, fill, width):
+                draw.ellipse([cx - radius, cy - radius / 2, cx + radius, cy + radius / 2], outline=fill, width=width)
+
+            if style == "done":
+                draw.ellipse([cx - r, cy - r / 2, cx + r, cy + r / 2], fill=colour, outline=MARKER_EDGE)
+                continue
+            ring(r + 1, MARKER_EDGE, line + 2)                                # dark edge, so it shows on any block
+            ring(r, colour, line)
+            if style == "current":
+                d = r * 0.3
+                draw.ellipse([cx - d, cy - d / 2, cx + d, cy + d / 2], fill=colour, outline=MARKER_EDGE)
+
+    def _frame(self, image, blocks, players, lava_frame, labels, markers=()):
+        self._draw_markers(image, blocks, markers)
+
         # Far players first, so nearer ones are drawn over them
         for state, pose, opacity in sorted(players, key=lambda p: self.depth(*p[0]["pos"])):
             if opacity <= 0.01:
