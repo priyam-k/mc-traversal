@@ -649,6 +649,28 @@ class MinecraftEnv(gym.Env):
         self._phi = self.task.potential(self)
         return self._get_obs()
 
+    # Everything about the player that the next tick depends on. The world,
+    # the waypoints and the step count are not part of it.
+    PLAYER_STATE = ("pos", "vel", "yaw", "pitch", "on_ground", "sprinting", "sneaking",
+                    "height", "fall_distance", "hit_wall", "jump_delay")
+
+    def player_state(self):
+        """A copy of the player's state, to hand back to set_player_state()."""
+        return {k: list(v) if isinstance(v, list) else v for k, v in ((k, getattr(self, k)) for k in self.PLAYER_STATE)}
+
+    def set_player_state(self, state):
+        """Put the player into a state from player_state(): same place, speed,
+        facing, and the same things it could do next (mid-jump stays mid-jump)."""
+        for k in self.PLAYER_STATE:
+            v = state[k]
+            setattr(self, k, list(v) if isinstance(v, (list, tuple)) else v)
+        self.dead = False
+
+    def call_task(self, method, *args):
+        """Call a method of the task. Training code uses this to reach the task
+        through a vectorised env (venv.env_method("call_task", ...))."""
+        return getattr(self.task, method)(*args)
+
     def step(self, action):
         a = np.asarray(action).astype(int).ravel()
         forward, strafe = FORWARD_KEYS[a[0]], STRAFE_KEYS[a[1]]
@@ -678,6 +700,7 @@ class MinecraftEnv(gym.Env):
             "is_success": bool(success),
             "distance": self.horizontal_distance_to_goal(),
             "dead": self.dead,
+            **self.task.info(self),
         }
 
     # ----------------------------------------------------------------- render

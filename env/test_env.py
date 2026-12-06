@@ -11,7 +11,8 @@ import time
 import numpy as np
 from gymnasium.utils.env_checker import check_env
 
-from .mc_env import AIR, DIAMOND, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
+from .demo import Demo, to_local, to_world
+from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
 from .tasks import TASKS, Task
 
 
@@ -643,6 +644,118 @@ def test_chain_respawn():
         assert False, "a task without waypoints cannot respawn"
     except ValueError:
         pass
+
+
+def test_player_state_restores_a_run():
+    # Save the state in the middle of a run, carry on, then go back: the same keys give the same run
+    env = chain_env()
+    env.reset(seed=3)
+    rng = np.random.default_rng(0)
+    for _ in range(200):                                     # some way into a jump, with a jump cooldown running
+        env._tick(1.0, 0.0, 1, 0, True, True, False, False, False)
+        if not env.on_ground and env.jump_delay > 0:
+            break
+    saved = env.player_state()
+    keys = [(float(rng.choice([-3.0, 0.0, 3.0])), int(rng.integers(-1, 2)), int(rng.integers(-1, 2)),
+             bool(rng.integers(2)), bool(rng.integers(2)), bool(rng.integers(2))) for _ in range(12)]
+
+    def run():
+        path = []
+        for turn, forward, strafe, jump, sprint, sneak in keys:
+            env._tick(turn, 0.0, forward, strafe, jump, sprint, sneak, False, False)
+            path.append((*env.pos, *env.vel, env.yaw, env.on_ground, env.sprinting, env.sneaking, env.jump_delay))
+        return path
+
+    first = run()
+    env.set_player_state(saved)
+    assert env.player_state() == saved and env.player_state()["pos"] is not saved["pos"]
+    assert run() == first
+
+
+def neo3_env(task="neo3only"):
+    return MinecraftEnv(task=task, action_repeat=2, turn_bins=FINE_TURN_BINS, grid="front", grid_frame="agent")
+
+
+def test_demo_frame():
+    # A state measured from the wall and put back is the same state, in every direction and mirrored twice
+    env = neo3_env()
+    ways = set()
+    for seed in range(40):
+        env.reset(seed=seed)
+        wall, way = env.task.walls[0], env.task.ways[0]
+        ways.add(way)
+        env.pos[0] += 0.21
+        env.vel, env.yaw, env.fall_distance, env.jump_delay = [0.1, 0.3, -0.2], 33.0, 0.4, 7
+        row = to_local(env, wall, way)
+        back = to_world(row, wall, way)
+        for k, v in env.player_state().items():
+            assert np.allclose(back[k], v, atol=1e-12), (k, back[k], v)
+        mirrored = to_world(row, wall, way, mirror=True)
+        env.set_player_state(mirrored)
+        again = to_local(env, wall, way)
+        assert np.allclose(again[[1, 4, 6]], -row[[1, 4, 6]]) and np.allclose(np.delete(again, [1, 4, 6]), np.delete(row, [1, 4, 6]))
+    assert ways == {(1, 0), (-1, 0), (0, 1), (0, -1)}
+
+
+def test_demo_neo3_clears_from_any_point():
+    # The recorded 3-block neo, dropped onto a generated course at any point of
+    # the run, in each direction and mirrored: its own keys still clear the wall
+    demo = Demo.load("neo3")
+    assert demo.wall_len == 3 and demo.ticks == 2
+    env = neo3_env()
+    seen = set()
+    for seed in range(40):
+        env.reset(seed=seed)
+        wall, way = env.task.walls[0], env.task.ways[0]
+        mirror = seed % 2 == 1
+        if (way, mirror) in seen:
+            continue
+        seen.add((way, mirror))
+        for start in range(0, len(demo) - 1, 3):
+            env.reset(seed=seed)
+            demo.place(env, wall, way, start, mirror)
+            beside = False
+            for i in range(start, len(demo) - 1):
+                _, _, terminated, _, info = env.step(demo.action(env, i, mirror))
+                assert not terminated and not info["dead"], (seed, start, i)
+                along, left = to_local(env, wall, way)[:2]
+                beside = beside or (0.0 < along < 3.0 and abs(left) > 0.8)
+            end = to_local(env, wall, way)
+            assert np.allclose(end[:3] * [1, -1 if mirror else 1, 1], demo.states[-1][:3], atol=1e-6), (seed, start, end[:3])
+            assert env.on_ground and env.waypoint_index == 1 and (beside or start > 40)
+    assert len(seen) == 8
+
+
+def test_neo_back_task():
+    demo = Demo.load("neo3")
+    env = neo3_env("neo3back")
+    assert env.call_task("demo_points") == len(demo) == 48
+    sides = set()
+    for seed in range(10):
+        _, info = env.reset(seed=seed)                        # by default: the end of the run, just landed
+        task = env.task
+        assert info["demo_start"] == len(demo) - 1 and task.kinds == ["start", "neo"]
+        row = to_local(env, task.walls[0], task.ways[0])
+        sides.add(float(np.sign(row[1])))
+        assert np.allclose(np.abs(row), np.abs(demo.states[-1]), atol=1e-9)
+        assert env.on_ground and env.waypoint_index == 0 and not env._collides(*env.pos)
+        _, _, terminated, _, info = env.step(act(env))
+        assert not terminated and env.waypoint_index == 1 and info["demo_start"] == len(demo) - 1
+    assert sides == {-1.0, 1.0}
+    env.call_task("set_demo_start", 0)                        # the start of the run: on the run-up, facing the wall
+    env.reset(seed=0)
+    row = to_local(env, env.task.walls[0], env.task.ways[0])
+    assert np.allclose(row[:2], [-3.5, 0.0]) and row[6] == 0.0 and env.on_ground and env.waypoint_index == 0
+    env.call_task("set_demo_start", 999)
+    assert env.task.demo_start == len(demo) - 1
+
+    # In the mix only its own episodes are marked, and the start point reaches it through the mix
+    env = neo3_env("mixback")
+    assert env.call_task("demo_points") == len(demo)
+    env.call_task("set_demo_start", 5)
+    marks = [env.reset(seed=seed)[1].get("demo_start") for seed in range(40)]
+    assert set(marks) == {None, 5} and 10 < marks.count(5) < 30
+    assert MinecraftEnv(task="chain").call_task("demo_points") == 0
 
 
 def test_chain_skip():

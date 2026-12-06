@@ -1,0 +1,34 @@
+# A 3-block neo from the setup spot: pressed against the wall, sneaked to the left edge of
+# the path, standing still, facing straight down the path. 2 game ticks per row.
+# Found by search (hill-climbing on the keys), then searched again for a version that
+# still clears with the facing up to 0.27 degrees off and the edge spot 0.003 blocks off.
+# It backs up about 3 blocks, sprint-jumps, jumps again on landing and curves in.
+#
+# forward (0 none, 1 W, 2 S)  strafe (0 none, 1 A, 2 D)  jump  sprint  sneak  turn (degrees per tick, + is right)
+1 2 0 1 0   1.0
+2 2 0 1 0   1.0
+2 2 0 1 0  -1.0
+2 0 0 1 0   0.0
+2 0 0 0 0   3.0
+2 0 0 0 0   3.0
+2 0 0 1 0  -3.0
+2 0 1 0 1   0.0
+1 0 1 1 0   1.0
+2 0 0 1 1   0.0
+0 1 0 1 0 -10.0
+2 1 1 0 0   3.0
+2 0 1 1 1   3.0
+1 1 0 1 1   1.0
+1 0 0 0 0  -1.0
+1 0 1 1 0  -1.0
+1 0 0 1 0   1.0
+1 0 1 1 0  -1.0
+1 0 1 0 0 -10.0
+1 0 1 0 0   3.0
+1 0 1 1 0   1.0
+1 0 1 1 0  10.0
+1 0 0 1 0  -3.0
+1 0 1 0 0  10.0
+1 0 0 1 0  -3.0
+1 0 0 0 0  -1.0
+0 2 1 0 1  -1.0

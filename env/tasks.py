@@ -45,6 +45,17 @@ class Task:
         None for a task without waypoints."""
         return None
 
+    def info(self, env):
+        """Extra entries for the info dict that env.step() and env.reset() return."""
+        return {}
+
+    def demo_points(self):
+        """How many start points a recorded demo gives this task (0: it has none)."""
+        return 0
+
+    def set_demo_start(self, index):
+        """Choose which point of the demo episodes start from. See NeoBackTask."""
+
     def _far(self, env):
         """Longest distance in the world. Added to every potential to keep it
         positive: with gamma < 1 a negative potential pays a little every step
@@ -438,13 +449,14 @@ class ChainTask(Task):
             kinds    "start", then "jump" or "neo" for each link
             paths    the whole strip of each neo (run-up, under the wall, landing)
             walls    the path blocks each wall stands on
+            ways     the direction each neo runs in, as (dx, dz)
             diamond  the diamond's block"""
         X, Y, Z = env.size
         top = Y - 2 if self.neo == 0 else Y - 1 - self.WALL_HEIGHT     # highest block a platform may be
         jumps = int(rng.integers(self.jumps[0], self.jumps[1] + 1))
         x0, z0 = int(rng.integers(1, X - 4)), int(rng.integers(1, Z - 4))
         y = int(rng.integers(0, top + 1))
-        pads, kinds, paths, walls = [(x0, x0 + 2, z0, z0 + 2, y)], ["start"], [], []
+        pads, kinds, paths, walls, ways = [(x0, x0 + 2, z0, z0 + 2, y)], ["start"], [], [], []
         taken = [pads[0]]                                    # ground covered so far, one box per link
         directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
         d = directions[int(rng.integers(4))]
@@ -520,7 +532,8 @@ class ChainTask(Task):
             if kind == "neo":
                 paths.append(ground)
                 walls.append(wall)
-        return {"pads": pads, "kinds": kinds, "paths": paths, "walls": walls, "diamond": diamond}
+                ways.append(d)
+        return {"pads": pads, "kinds": kinds, "paths": paths, "walls": walls, "ways": ways, "diamond": diamond}
 
     def build(self, env, rng):
         X, _, Z = env.size
@@ -528,7 +541,7 @@ class ChainTask(Task):
         while course is None:
             course = self._layout(env, rng)
         pads = self.pads = course["pads"]
-        self.kinds, self.walls = course["kinds"], course["walls"]
+        self.kinds, self.walls, self.ways = course["kinds"], course["walls"], course["ways"]
 
         env.fill(0, X, 0, 1, 0, Z, LAVA)
         for x0, x1, z0, z1, y in pads + course["paths"]:
@@ -628,6 +641,65 @@ class MixTask(Task):
     def outcome(self, env):
         return self.current.outcome(env)
 
+    def info(self, env):
+        return self.current.info(env)
+
+    def demo_points(self):
+        return max(task.demo_points() for task in self.tasks)
+
+    def set_demo_start(self, index):
+        for task in self.tasks:
+            task.set_demo_start(index)
+
+
+class NeoBackTask(ChainTask):
+    """One neo, started part-way through a recorded run of it.
+
+    A hard neo is never found by trying things from the start pad: the player
+    has to back up, sprint-jump, jump again on landing and curve in, and it is
+    paid nothing until all of that works. So the episode starts from a state
+    out of a run that did work (the demo, see env/demo.py), first from its
+    very end, where the player has just landed behind the wall and only has to
+    walk to the diamond. Once it manages that, training moves the start one
+    decision earlier (set_demo_start), and so on back through the landing,
+    the second jump, the first jump, the run-up and the setup at the wall,
+    until it starts on the run-up facing the wall.
+
+    Only the starting state comes from the demo. The player is never shown
+    which keys the demo pressed; it finds its own way from each start, with
+    the usual reward.
+
+    The course is the start pad, one neo of the demo's wall length and the
+    diamond. Which way it runs is random, and half the time the demo is
+    mirrored, so the jump goes round the wall's other side.
+
+    demo    a file in demos/
+    start   point of the demo to start from (default: the last, just landed)
+    """
+
+    def __init__(self, demo="neo3", start=None, **kwargs):
+        from .demo import Demo
+        self.demo = Demo.load(demo)
+        super().__init__(jumps=1, neo=1.0, neo_len=(self.demo.wall_len,), **kwargs)
+        self.demo_start = len(self.demo) - 1
+        if start is not None:
+            self.set_demo_start(start)
+        self.placed = self.demo_start
+
+    def build(self, env, rng):
+        super().build(env, rng)
+        self.placed = self.demo_start
+        self.demo.place(env, self.walls[0], self.ways[0], self.placed, mirror=bool(rng.random() < 0.5))
+
+    def info(self, env):
+        return {"demo_start": self.placed}
+
+    def demo_points(self):
+        return len(self.demo)
+
+    def set_demo_start(self, index):
+        self.demo_start = min(max(int(index), 0), len(self.demo) - 1)
+
 
 TASKS = {
     "reach": ReachTask, "jump": JumpTask, "mine": MineTask, "parkour": ParkourTask, "climb": ClimbTask,
@@ -635,6 +707,14 @@ TASKS = {
     "neos": partial(ChainTask, jumps=(1, 2), neo=1.0),      # neos only: one or two walls in a row
     "mix": partial(MixTask, ("chain", "neos")),             # an episode of one or the other
     "combo": partial(ChainTask, neo=0.3),                   # jumps and neos in one course
+    # The same with 3-block walls as well. A 3-block neo cannot be made from a
+    # standstill at the wall: it needs a run-up and two jumps in a row.
+    "neos3": partial(ChainTask, jumps=(1, 2), neo=1.0, neo_len=(1, 2, 3)),
+    "combo3": partial(ChainTask, neo=0.3, neo_len=(1, 2, 3)),
+    "neo3only": partial(ChainTask, jumps=1, neo=1.0, neo_len=(3,)),     # the pad, one 3-block neo, the diamond
+    "neo3back": NeoBackTask,                                # that course, started from a point of a recorded run
+    # Training mix for the 3-block neo: half the episodes practise it from the demo
+    "mixback": partial(MixTask, ("chain", "neos3", "neo3back"), (0.25, 0.25, 0.5)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
