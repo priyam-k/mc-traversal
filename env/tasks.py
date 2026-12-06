@@ -1099,13 +1099,18 @@ class ScatterTask(SprawlTask):
     Jumps are found between every pair of platforms afterwards, as in
     SprawlTask, so platforms grown along different arms that end up near each
     other are joined, and that is where the second and third ways come from.
-    A course is thrown away unless the diamond is far enough off, and (with
-    two_ways) there are two routes to it with no platform in common.
+    Few courses grown this way have two routes with no platform in common:
+    nearly always some platform is on every route. So (with two_ways) more
+    platforms are then added, each a jump on toward the last pad from one
+    that can be reached without the shortest route's platforms, until a
+    second route joins up. A course is thrown away if that fails, or if the
+    diamond is too near.
 
     The spine is the way the last pad was grown: back from it through the
     platform each one was placed from.
 
-    platforms  how many are placed between the start pad and the last, or (fewest, most)
+    platforms  how many are placed between the start pad and the last, or (fewest, most),
+               before any added for the second route
     hard       chance that a platform is 1x1 (and as far away as jumps go, if straight on)
     neo        chance that a move grown is a neo
     diag       chance that a jump grown is a diagonal
@@ -1114,6 +1119,10 @@ class ScatterTask(SprawlTask):
     two_ways   whether two routes with no platform in common are required
     Other arguments as for SprawlTask (router, off_route) and ChainTask.
     """
+
+    # Blocks kept between a neo's wall and the edge of the world. The policy is shown
+    # everything past the edge as solid, so a wall near it looks shut in on that side.
+    WALL_MARGIN = 4
 
     def __init__(self, platforms=(12, 18), hard=0.3, neo=0.1, diag=0.3, span=14, min_moves=4, two_ways=True, **kwargs):
         super().__init__(hard=hard, neo=neo, diag=diag, **kwargs)
@@ -1124,7 +1133,7 @@ class ScatterTask(SprawlTask):
         X, Y, Z = env.size
         S = min(X, Z)
         top = Y - 2 if self.neo == 0 else Y - 1 - self.WALL_HEIGHT
-        R = self.RUNWAY
+        R, E = self.RUNWAY, self.WALL_MARGIN
 
         def pick(seq):
             return seq[int(rng.integers(len(seq)))]
@@ -1186,7 +1195,8 @@ class ScatterTask(SprawlTask):
                 c0 = bv0 + int(rng.integers(bv1 - bv0 + 1))
                 wall = rot((bu1 + 1 + R, bu1 + R + n, c0, c0, by), -k)
                 path = rot((bu1 + 1, bu1 + 2 * R + n, c0, c0, by), -k)
-                if free(path, wall=wall, joined=p):
+                inside = E <= wall[0] and wall[1] <= S - 1 - E and E <= wall[2] and wall[3] <= S - 1 - E
+                if inside and free(path, wall=wall, joined=p):
                     neos[len(boxes)], ways[len(boxes)], built_from[len(boxes)] = (p, wall, path), FACING[k], p
                     boxes.append(rot((bu1 + 1 + R + n, bu1 + 2 * R + n, c0, c0, by), -k))
                     ground.append(path)
@@ -1209,13 +1219,16 @@ class ScatterTask(SprawlTask):
             for _ in range(8):
                 last = last or jump_from(p, int(rng.integers(4)), size=(3, 3))
             if last:
-                built_from[len(boxes)] = p
-                boxes.append(last)
                 break
-        if last is None or far(len(boxes) - 1) < self.span:
+        if last is None:
             return None
-
-        spine = [len(boxes) - 1]
+        goal = len(boxes)
+        built_from[goal] = p
+        boxes.append(last)
+        ground.append(last)
+        if far(goal) < self.span:
+            return None
+        spine = [goal]
         while spine[-1] != 0:
             spine.append(built_from[spine[-1]])
         spine.reverse()
@@ -1229,33 +1242,63 @@ class ScatterTask(SprawlTask):
                     return True
             return False
 
-        edges = {i: {} for i in range(len(boxes))}
-        for a in range(len(boxes)):
-            for b in range(len(boxes)):
-                jump = jump_between(boxes[a], boxes[b], self.max_gap) if a != b else None
-                if jump and not through_wall(boxes[a], boxes[b]):
-                    edges[a][b] = ("jump", jump)
+        edges = {}
+
+        def join(i):
+            """The jumps between platform i and the ones joined before it."""
+            edges[i] = {}
+            for j in edges:
+                for a, b in ((i, j), (j, i)):
+                    jump = jump_between(boxes[a], boxes[b], self.max_gap) if a != b else None
+                    if jump and not (walls and through_wall(boxes[a], boxes[b])):
+                        edges[a][b] = ("jump", jump)
+
+        for i in range(len(boxes)):
+            join(i)
         for i, (parent, wall, _) in neos.items():
             edges[parent][i] = ("neo", max(wall[1] - wall[0], wall[3] - wall[2]) + 1)
         if any(b not in edges[a] for a, b in zip(spine, spine[1:])):
             return None
 
-        def shortest(without=()):
+        def search(without=()):
+            """The shortest route from the start pad to the last (None if
+            there is none), and every platform that can be reached, when
+            the platforms in `without` are not used."""
             back, queue = {0: None}, [0]
             for a in queue:
-                if a == spine[-1]:
-                    route = [a]
-                    while back[route[-1]] is not None:
-                        route.append(back[route[-1]])
-                    return route[::-1]
                 for b in edges[a]:
                     if b not in back and b not in without:
                         back[b] = a
                         queue.append(b)
-            return None
+            if goal not in back:
+                return None, queue
+            route = [goal]
+            while back[route[-1]] is not None:
+                route.append(back[route[-1]])
+            return route[::-1], queue
 
-        route = shortest()
-        if len(route) - 1 < self.min_moves or (self.two_ways and not shortest(without=route[1:-1])):
+        # A second way. While every route found shares a platform with the shortest one, put
+        # another platform a jump on toward the last pad from one that can be reached without
+        # the shortest route's platforms: an arm growing round them, until it joins up.
+        route, _ = search()
+        for _ in range(60 if self.two_ways else 0):
+            other, reached = search(without=route[1:-1])
+            if other:
+                break
+            def left(i):                                      # blocks still to go to the last pad
+                return math.hypot((boxes[i][0] + boxes[i][1] - last[0] - last[1]) / 2, (boxes[i][2] + boxes[i][3] - last[2] - last[3]) / 2)
+            p = min((pick(reached) for _ in range(3)), key=left)
+            du, dv = (last[0] + last[1] - boxes[p][0] - boxes[p][1]) / 2, (last[2] + last[3] - boxes[p][2] - boxes[p][3]) / 2
+            box = jump_from(p, pick([k for k in range(4) if FACING[k][0] * du + FACING[k][1] * dv > 0]))
+            if box:
+                boxes.append(box)
+                ground.append(box)
+                join(len(boxes) - 1)
+                route, _ = search()
+        else:
+            if self.two_ways:
+                return None
+        if len(route) - 1 < self.min_moves:
             return None
 
         fu, fv, swap = (bool(rng.integers(2)) for _ in range(3))
@@ -1273,7 +1316,7 @@ class ScatterTask(SprawlTask):
             return (dv, du) if swap else (du, dv)
 
         nodes = [turn(b) for b in boxes]
-        end = nodes[-1]
+        end = nodes[goal]
         return {"nodes": nodes, "edges": edges, "spine": spine,
                 "neos": {i: (parent, turn(wall), turn(path)) for i, (parent, wall, path) in neos.items()},
                 "way": (1, 0), "ways": {i: turn_way(way) for i, way in ways.items()},

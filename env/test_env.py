@@ -1128,7 +1128,7 @@ def test_scatter_layout():
         env.reset(seed=seed)
         task = env.task
         nodes, edges = task.nodes, task.edges
-        assert task.spine[0] == 0 and task.spine[-1] == task.goal_node == len(nodes) - 1 and task.route == task.spine
+        assert task.spine[0] == 0 and task.spine[-1] == task.goal_node and task.route == task.spine
         assert all(b in edges[a] for a, b in zip(task.spine, task.spine[1:]))
         gx, gy, gz = env.goal
         x0, x1, z0, z1, y = nodes[task.goal_node]
@@ -1163,6 +1163,7 @@ def test_scatter_layout():
             assert task.node_under(env) == parent
             put_on(env, nodes[landing])
             assert task.node_under(env) == landing
+            assert min(wall[0], wall[2], 31 - wall[1], 31 - wall[3]) >= 4       # clear of the edge of the world
             ways.add(way)
             neos += 1
         assert len(env.waypoints) == len(task.route) and task.kinds.count("neo") == len(task.walls) == len(task.ways)
