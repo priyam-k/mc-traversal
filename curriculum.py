@@ -1,13 +1,18 @@
 """Backward curriculum for tasks that start from a recorded demo (NeoBackTask).
 
-Episodes start from one point of the demo. Training begins at the demo's last
-point, where almost nothing is left to do. After each round of experience,
-if enough of the episodes started from the current point succeeded, the start
-moves one decision earlier. It never moves forward again: an episode started
-earlier passes through the later points anyway, so they keep being practised.
+The frontier is the earliest point of the demo that episodes start from.
+Training begins with it at the demo's last point, where almost nothing is left
+to do. After each round of experience, if enough of the episodes started at
+the frontier succeeded, it moves one decision earlier. It never moves forward.
 
-This is the scheme of Salimans and Chen, "Learning Montezuma's Revenge from a
-Single Demonstration" (2018), with their threshold of 20%.
+The idea is from Salimans and Chen, "Learning Montezuma's Revenge from a
+Single Demonstration" (2018). Two settings differ from a first version that
+followed the paper closely and stalled:
+  - threshold 50%, not 20%. Moving on at 20% leaves the new point starting
+    from a success rate near zero, with nothing to learn from.
+  - only half the demo episodes start at the frontier; the rest start from a
+    random later point (spread). Started always from the one exact point, the
+    policy learned a single narrow line of play and forgot the points behind it.
 """
 
 import csv
@@ -16,20 +21,22 @@ from stable_baselines3.common.callbacks import BaseCallback
 
 
 class BackwardCurriculum(BaseCallback):
-    """threshold     share of demo episodes that must succeed before the start moves
-    min_episodes  demo episodes from the current start needed before judging
+    """threshold     share of frontier episodes that must succeed before the frontier moves
+    spread        share of demo episodes started from a random point after the frontier
+    min_episodes  frontier episodes needed before judging
     start         point to begin at (default: the demo's last)
-    log_path      CSV of the start point and success after every round"""
+    log_path      CSV of the frontier and its success after every round"""
 
-    def __init__(self, threshold=0.2, min_episodes=50, start=None, log_path=None):
+    def __init__(self, threshold=0.5, spread=0.5, min_episodes=50, start=None, log_path=None):
         super().__init__()
-        self.threshold, self.min_episodes, self.start, self.log_path = threshold, min_episodes, start, log_path
+        self.threshold, self.spread, self.min_episodes = threshold, spread, min_episodes
+        self.start, self.log_path = start, log_path
         self.results = []
 
     def _set(self, index):
         self.index = index
         self.results = []
-        self.training_env.env_method("call_task", "set_demo_start", index)
+        self.training_env.env_method("call_task", "set_demo_start", index, self.spread)
 
     def _on_training_start(self):
         points = max(self.training_env.env_method("call_task", "demo_points"))
@@ -40,7 +47,7 @@ class BackwardCurriculum(BaseCallback):
 
     def _on_step(self):
         for done, info in zip(self.locals["dones"], self.locals["infos"]):
-            # episodes begun before the start last moved are not counted
+            # only episodes started at the frontier, and since it last moved
             if done and info.get("demo_start") == self.index:
                 self.results.append(info["is_success"])
         return True

@@ -729,6 +729,7 @@ def test_demo_neo3_clears_from_any_point():
 def test_neo_back_task():
     demo = Demo.load("neo3")
     env = neo3_env("neo3back")
+    env.call_task("set_demo_start", len(demo) - 1, 0.0)       # every episode at the chosen point; spread is tested below
     assert env.call_task("demo_points") == len(demo) == 48
     sides = set()
     for seed in range(10):
@@ -764,10 +765,18 @@ def test_neo_back_task():
             assert not terminated and not info["dead"], (start, i)
         assert env.on_ground and env.waypoint_index == 1, start
 
+    # With spread, about that share of episodes start from a random later point
+    env.call_task("set_demo_start", 30, 0.5)
+    placed = [env.reset(seed=seed)[1]["demo_start"] for seed in range(300)]
+    assert 120 < placed.count(30) < 180 and min(placed) == 30 and max(placed) == len(demo) - 1
+    assert len(set(placed)) > 12
+    env.call_task("set_demo_start", len(demo) - 1, 0.5)       # nothing later than the last point
+    assert {env.reset(seed=seed)[1]["demo_start"] for seed in range(20)} == {len(demo) - 1}
+
     # In the mix only its own episodes are marked, and the start point reaches it through the mix
     env = neo3_env("mixback")
     assert env.call_task("demo_points") == len(demo)
-    env.call_task("set_demo_start", 5)
+    env.call_task("set_demo_start", 5, 0.0)
     marks = [env.reset(seed=seed)[1].get("demo_start") for seed in range(40)]
     assert set(marks) == {None, 5} and 10 < marks.count(5) < 30
     assert MinecraftEnv(task="chain").call_task("demo_points") == 0

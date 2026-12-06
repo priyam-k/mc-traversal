@@ -42,8 +42,11 @@ parser.add_argument("--ent-coef", type=float, default=0.0,
 parser.add_argument("--clip-range", type=float, default=0.2,
                     help="PPO clip threshold (epsilon); 0.2 is the SB3 default")
 # for tasks that start from a recorded demo (neo3back, mixback); see curriculum.py
-parser.add_argument("--back-threshold", type=float, default=0.2,
-                    help="share of demo episodes that must succeed before their start moves one decision earlier")
+parser.add_argument("--back-threshold", type=float, default=0.5,
+                    help="share of episodes started at the frontier (the earliest start point) that must "
+                         "succeed before it moves one decision earlier")
+parser.add_argument("--back-spread", type=float, default=0.5,
+                    help="share of demo episodes started from a random point after the frontier")
 parser.add_argument("--back-start", type=int, default=None,
                     help="point of the demo to begin at (default: its end); to carry on a run, give the "
                          "last demo_start in its curriculum.csv")
@@ -84,7 +87,7 @@ else:
 
 callback = None
 if max(env.env_method("call_task", "demo_points")) > 0:
-    callback = BackwardCurriculum(threshold=args.back_threshold, start=args.back_start,
+    callback = BackwardCurriculum(threshold=args.back_threshold, spread=args.back_spread, start=args.back_start,
                                   log_path=f"runs/{run_name}/curriculum.csv")
 
 model.learn(total_timesteps=args.steps, callback=callback)

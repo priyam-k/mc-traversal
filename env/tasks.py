@@ -53,7 +53,7 @@ class Task:
         """How many start points a recorded demo gives this task (0: it has none)."""
         return 0
 
-    def set_demo_start(self, index):
+    def set_demo_start(self, index, spread=None):
         """Choose which point of the demo episodes start from. See NeoBackTask."""
 
     def _far(self, env):
@@ -647,9 +647,9 @@ class MixTask(Task):
     def demo_points(self):
         return max(task.demo_points() for task in self.tasks)
 
-    def set_demo_start(self, index):
+    def set_demo_start(self, index, spread=None):
         for task in self.tasks:
-            task.set_demo_start(index)
+            task.set_demo_start(index, spread)
 
 
 class NeoBackTask(ChainTask):
@@ -665,6 +665,12 @@ class NeoBackTask(ChainTask):
     the second jump, the first jump, the run-up and the setup at the wall,
     until it starts on the run-up facing the wall.
 
+    Not every episode starts at that earliest point (the frontier). A share
+    of them, `spread`, start from a random point after it. Always starting
+    from the one exact point teaches a single narrow line of play from it: a
+    first step that lands a hair off that line is lost, and points passed
+    long ago are forgotten, because nothing starts there any more.
+
     Only the starting state comes from the demo. The player is never shown
     which keys the demo pressed; it finds its own way from each start, with
     the usual reward.
@@ -674,21 +680,26 @@ class NeoBackTask(ChainTask):
     mirrored, so the jump goes round the wall's other side.
 
     demo    a file in demos/
-    start   point of the demo to start from (default: the last, just landed)
+    start   the frontier: the earliest point episodes start from (default:
+            the last point, just landed)
+    spread  share of episodes that start from a random later point instead
     """
 
-    def __init__(self, demo="neo3", start=None, **kwargs):
+    def __init__(self, demo="neo3", start=None, spread=0.5, **kwargs):
         from .demo import Demo
         self.demo = Demo.load(demo)
         super().__init__(jumps=1, neo=1.0, neo_len=(self.demo.wall_len,), **kwargs)
-        self.demo_start = len(self.demo) - 1
+        self.demo_start, self.spread = len(self.demo) - 1, spread
         if start is not None:
             self.set_demo_start(start)
         self.placed, self.mirrored = self.demo_start, False
 
     def build(self, env, rng):
         super().build(env, rng)
-        self.placed, self.mirrored = self.demo_start, bool(rng.random() < 0.5)
+        self.placed, last = self.demo_start, len(self.demo) - 1
+        if self.placed < last and rng.random() < self.spread:
+            self.placed = int(rng.integers(self.placed + 1, last + 1))
+        self.mirrored = bool(rng.random() < 0.5)
         self.demo.place(env, self.walls[0], self.ways[0], self.placed, self.mirrored)
 
     def info(self, env):
@@ -697,8 +708,10 @@ class NeoBackTask(ChainTask):
     def demo_points(self):
         return len(self.demo)
 
-    def set_demo_start(self, index):
+    def set_demo_start(self, index, spread=None):
         self.demo_start = min(max(int(index), 0), len(self.demo) - 1)
+        if spread is not None:
+            self.spread = spread
 
 
 TASKS = {
