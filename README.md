@@ -38,5 +38,6 @@ uv run train.py --task mixback --ticks 2 --turn fine --gamma 0.995 --step-penalt
 uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005 --clone-steps 100   # a 3-block neo specialist
 uv run train.py --task mixsprawl --init ppo_mix_2t_fine_seed0 --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # diagonals, and sprawl courses on random routes
 uv run plan_eval.py ppo_mix_2t_fine_seed0             # fit a route planner to a policy and test it on sprawl courses
+uv run plan_eval.py ppo_mix_2t_fine_seed0 --task scatter   # the same on scatter courses: platforms in every direction, two separate routes or more
 uv run back_points.py ppo_mixback_t50_seed0 47,41,33,20,0   # success on the 3-block neo from points of the demo
 ```
