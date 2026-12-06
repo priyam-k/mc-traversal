@@ -5,6 +5,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.env_util import make_vec_env
 
 import run_options
+from curriculum import BackwardCurriculum
 from env import MinecraftEnv
 from env.mc_env import FINE_TURN_BINS
 
@@ -40,6 +41,12 @@ parser.add_argument("--ent-coef", type=float, default=0.0,
                     help="PPO entropy bonus weight; 0.0 is the SB3 default")
 parser.add_argument("--clip-range", type=float, default=0.2,
                     help="PPO clip threshold (epsilon); 0.2 is the SB3 default")
+# for tasks that start from a recorded demo (neo3back, mixback); see curriculum.py
+parser.add_argument("--back-threshold", type=float, default=0.2,
+                    help="share of demo episodes that must succeed before their start moves one decision earlier")
+parser.add_argument("--back-start", type=int, default=None,
+                    help="point of the demo to begin at (default: its end); to carry on a run, give the "
+                         "last demo_start in its curriculum.csv")
 args = parser.parse_args()
 
 run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
@@ -75,5 +82,10 @@ else:
     model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
                 clip_range=args.clip_range, gamma=args.gamma)
 
-model.learn(total_timesteps=args.steps)
+callback = None
+if max(env.env_method("call_task", "demo_points")) > 0:
+    callback = BackwardCurriculum(threshold=args.back_threshold, start=args.back_start,
+                                  log_path=f"runs/{run_name}/curriculum.csv")
+
+model.learn(total_timesteps=args.steps, callback=callback)
 model.save(f"runs/{run_name}/model")
