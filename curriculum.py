@@ -32,6 +32,7 @@ class BackwardCurriculum(BaseCallback):
         self.threshold, self.spread, self.min_episodes = threshold, spread, min_episodes
         self.start, self.log_path = start, log_path
         self.results = []
+        self.index, self.done = 0, False            # done: the frontier is at the demo's start and holding
 
     def _set(self, index):
         self.index = index
@@ -65,4 +66,5 @@ class BackwardCurriculum(BaseCallback):
         if rate >= self.threshold and self.index > 0:
             self._set(self.index - 1)
         else:
+            self.done = self.done or rate >= self.threshold
             self.results = []

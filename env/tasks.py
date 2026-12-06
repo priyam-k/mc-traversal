@@ -726,6 +726,8 @@ TASKS = {
     "combo3": partial(ChainTask, neo=0.3, neo_len=(1, 2, 3)),
     "neo3only": partial(ChainTask, jumps=1, neo=1.0, neo_len=(3,)),     # the pad, one 3-block neo, the diamond
     "neo3back": NeoBackTask,                                # that course, started from a point of a recorded run
+    # The 3-block neo alone, mostly from the demo and a quarter from the pad
+    "neo3spec": partial(MixTask, ("neo3back", "neo3only"), (0.75, 0.25)),
     # Training mix for the 3-block neo: half the episodes practise it from the demo
     "mixback": partial(MixTask, ("chain", "neos3", "neo3back"), (0.25, 0.25, 0.5)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
