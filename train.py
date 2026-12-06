@@ -24,6 +24,9 @@ parser.add_argument("--grid", choices=["front", "full"], default="front",
                     help="see only the blocks in front, or all around")
 parser.add_argument("--shaping", choices=["discounted", "none"], default="discounted",
                     help="potential-based reward shaping on, or off (sparse reward only)")
+parser.add_argument("--ticks", type=int, default=4,
+                    help="game ticks each decision is held for (20 ticks = 1 second); the time limit "
+                         "stays 60 seconds, so fewer ticks means more decisions per episode")
 parser.add_argument("--ent-coef", type=float, default=0.0,
                     help="PPO entropy bonus weight; 0.0 is the SB3 default")
 parser.add_argument("--clip-range", type=float, default=0.2,
@@ -34,6 +37,8 @@ run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.nam
 
 # saved next to the model, so eval/replay/pretty build the same environment
 env_options = {"grid_frame": args.grid_frame, "grid": args.grid, "shaping": args.shaping}
+if args.ticks != 4:
+    env_options |= {"action_repeat": args.ticks, "max_steps": 1200 // args.ticks}
 if args.init:
     # the loaded policy only makes sense on the observations it learned from
     _, env_options = run_options.load(args.init)
