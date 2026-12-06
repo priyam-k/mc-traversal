@@ -13,8 +13,8 @@ the courses and checked on the rest.
 
 Step 2, the comparison. The same policy plays the same new courses four
 times, with only the choice of route changing:
-    spine          the route the course was built around, one platform per row
-                   (what a chain course gives it); kept whatever happens
+    spine          the route the course was built around, straight jumps and
+                   neos only (what a chain course gives it); kept whatever happens
     fewest moves   the shortest route; planned again after an off-route landing
     safest, once   the model's safest route, kept whatever happens
     safest         the model's safest route; planned again after an off-route landing

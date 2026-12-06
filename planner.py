@@ -30,8 +30,8 @@ import numpy as np
 
 JUMPS = [f"jump {rise:+d}, gap {gap}" for rise in (-1, 0, 1) for gap in (1, 2, 3)]
 NEOS = [f"neo, wall {n}" for n in (1, 2, 3)]
-JUMP_EXTRAS = ["landing 1 long", "landing 1 wide", "take-off 1 long", "lined up by 1 block"]
-ARRIVALS = ["from a standing start", "after a turn", "back the way it came"]
+JUMP_EXTRAS = ["diagonal", "landing 1 long", "landing 1 wide", "take-off 1 long", "lined up by 1 block"]
+ARRIVALS = ["from a standing start", "after a half turn", "after a turn", "back the way it came"]
 NAMES = JUMPS + NEOS + JUMP_EXTRAS + ARRIVALS
 
 
@@ -45,7 +45,10 @@ def describe(task, a, b, came):
     if kind == "neo":
         on.append(f"neo, wall {what}")
     else:
-        on.append(f"jump {what['rise']:+d}, gap {what['gap']}")
+        # a diagonal jump is filed under the straight gap nearest its corner-to-corner distance
+        on.append(f"jump {what['rise']:+d}, gap {min(max(round(what['reach']), 1), 3)}")
+        if what["overlap"] == 0:
+            on.append("diagonal")
         if what["land_along"] == 1:
             on.append("landing 1 long")
         if what["land_across"] == 1:
@@ -57,10 +60,15 @@ def describe(task, a, b, came):
     way = task.heading(a, b)
     if came is None:
         on.append("from a standing start")
-    elif way == (-came[0], -came[1]):
-        on.append("back the way it came")
-    elif way != came:
-        on.append("after a turn")
+    else:
+        turn = math.degrees(math.acos(max(-1.0, min(1.0, (way[0] * came[0] + way[1] * came[1])
+                                                    / (math.hypot(*way) * math.hypot(*came))))))
+        if turn > 100:
+            on.append("back the way it came")
+        elif turn > 60:
+            on.append("after a turn")
+        elif turn > 20:
+            on.append("after a half turn")
     row = np.zeros(len(NAMES))
     row[[NAMES.index(name) for name in on]] = 1.0
     return row
@@ -102,7 +110,7 @@ class SuccessModel:
     @classmethod
     def load(cls, path):
         saved = json.loads(Path(path).read_text())
-        return cls([saved["weights"][name] for name in NAMES], saved["attempts"])
+        return cls([saved["weights"].get(name, 0.0) for name in NAMES], saved["attempts"])
 
 
 def log_loss(chance, made):
