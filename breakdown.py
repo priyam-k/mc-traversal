@@ -5,7 +5,8 @@
 
 Prints the share of courses finished, then the success of each link the
 policy got to attempt, grouped by what kind of link it was. A link counts as
-attempted once the one before it was cleared.
+attempted once the one before it was cleared. The last step, from the last
+platform to the diamond, is listed on its own.
 """
 
 import argparse
@@ -63,6 +64,10 @@ for i in range(args.episodes):
         for key in keys + [("link number", str(k))]:
             tries[key] += 1
             made[key] += k <= reached
+    if reached >= len(pads) - 1:                            # on the last platform: the diamond is left
+        key = ("diamond, after a", kinds[-1])
+        tries[key] += 1
+        made[key] += info["is_success"]
 
 print(f"{args.run} on {task_name}, {args.episodes} courses ({timeouts} timed out)")
 for group in ("all", "jumps only", "with a neo"):

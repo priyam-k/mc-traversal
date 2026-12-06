@@ -531,7 +531,7 @@ def test_chain_layout():
         env.reset(seed=seed)
         pads = env.task.pads
         X, Y, Z = env.size
-        assert 3 <= len(pads) - 1 <= 6 and len(env.waypoints) == len(pads) - 1
+        assert 3 <= len(pads) - 1 <= 6 and len(env.waypoints) == len(pads)
         seen_jumps.add(len(pads) - 1)
         assert env.on_ground and env.task._standing_on(env, pads[0])
         for k, (x0, x1, z0, z1, y) in enumerate(pads):
@@ -578,14 +578,22 @@ def test_chain_waypoints():
             put_on(env, pads[k], corner=(k == last))         # the diamond is in the middle of the last one
             before = env.task.potential(env)
             _, reward, terminated, _, info = env.step(act(env))
-            assert env.waypoint_index == k
+            assert env.waypoint_index == k and not terminated
+            assert env.target() == env.waypoints[k] and env.target(1) == env.waypoints[min(k + 1, last)]
             if k < last:
                 # Landing on the waypoint itself: the distance left is the same
                 # before and after the target moves on, so nothing jumps
-                assert not terminated and abs(env.task.potential(env) - before) < 1e-6
-                assert env.target() == env.waypoints[k] and env.target(1) == env.waypoints[min(k + 1, last - 1)]
+                assert abs(env.task.potential(env) - before) < 1e-6
             else:
-                assert terminated and info["is_success"] and reward > 9
+                # On the last platform, in a corner: the target is now the
+                # diamond, and it is too far away to count yet
+                assert env.target() == env.waypoints[-1] and env.task.potential(env) >= before - 1e-6
+
+        # Standing next to the diamond finishes the course
+        gx, gy, gz = env.goal
+        env.pos = [gx + 0.5, float(gy), gz - 0.35]
+        _, reward, terminated, _, info = env.step(act(env))
+        assert terminated and info["is_success"] and reward > 9 and env.waypoint_index == last + 1
 
         # Landing off the middle can only shorten the route, never lengthen it
         env.reset(seed=seed)
@@ -616,7 +624,7 @@ def test_chain_skip():
     for seed in range(100):
         env.reset(seed=seed)
         pads, targets = env.task.pads, env.task._targets
-        assert targets[-1] == pads[-1] and len(env.waypoints) == len(targets) <= 6
+        assert targets[-1] == pads[-1] and len(env.waypoints) - 1 == len(targets) <= 6
         fewer += len(targets) < 6
         kept = [0] + [pads.index(t) for t in targets]
         assert all(1 <= b - a <= 3 for a, b in zip(kept, kept[1:]))      # at most two left out in a row
@@ -670,6 +678,28 @@ def test_chain_neo_layout():
             gx, gy, gz = env.goal
             assert env.get_block(gx, gy, gz) == DIAMOND and env.get_block(gx, gy - 1, gz) == STONE
     assert kinds_seen == {"jump", "neo"} and lengths_seen == {1, 2}
+
+
+def test_chain_neo_ends_at_the_diamond():
+    """After a last neo the course is not over on landing: the player has to
+    go along the landing strip to the diamond at its end."""
+    env = MinecraftEnv(task="neos", grid="front", grid_frame="agent")
+    for seed in range(30):
+        env.reset(seed=seed)
+        landing = env.task.pads[-1]
+        x0, x1, z0, z1, y = landing
+        gx, gy, gz = env.goal
+        assert gy == y + 1 and min(abs(gx - x0), abs(gx - x1)) + min(abs(gz - z0), abs(gz - z1)) == 1   # just past the strip
+        for far_end in (True, False):                              # the block furthest from the diamond, then the nearest
+            cells = [(x, z) for x in range(x0, x1 + 1) for z in range(z0, z1 + 1)]
+            x, z = (max if far_end else min)(cells, key=lambda c: abs(c[0] - gx) + abs(c[1] - gz))
+            env.pos, env.vel, env.on_ground = [x + 0.5, y + 1.0, z + 0.5], [0.0, RESTING_VY, 0.0], True
+            _, reward, terminated, _, info = env.step(act(env))
+            if far_end:
+                assert not terminated and env.waypoint_index == len(env.waypoints) - 1
+                assert env.target() == env.waypoints[-1] == (gx + 0.5, float(gy), gz + 0.5)
+            else:
+                assert terminated and info["is_success"] and reward > 9
 
 
 def test_chain_neo_is_possible():

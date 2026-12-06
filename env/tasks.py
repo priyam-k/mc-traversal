@@ -386,8 +386,10 @@ class ChainTask(Task):
 
     The player is given the waypoint on the next platform as its target, and
     the one after that. Landing on a platform moves the target on; landing
-    further along the chain skips the ones in between. Standing on the last
-    platform is success.
+    further along the chain skips the ones in between. The last waypoint is
+    the diamond itself: landing on the last platform is not enough, the
+    player has to walk up to the diamond and stand next to it. After a neo
+    that means staying on the path for the rest of the landing strip.
 
     The shaping potential is the distance left along the whole route: to the
     current waypoint, plus every leg after it. Measured only to the current
@@ -407,18 +409,21 @@ class ChainTask(Task):
                than two left out in a row)
     neo        chance that a link is a neo instead of a jump
     neo_len    wall lengths a neo is drawn from, in blocks of path covered
+    touch_distance  how close (seen from above, to the diamond's middle) counts
+               as reaching it. Right up against it is 0.8.
     """
 
     RUNWAY = 4          # free path blocks before a neo's wall, and after it (as in NeoTask)
     WALL_HEIGHT = 3
 
     def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
-                 neo=0.0, neo_len=(1, 2)):
+                 neo=0.0, neo_len=(1, 2), touch_distance=1.3):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
         self.neo, self.neo_len = neo, tuple(neo_len)
+        self.touch_distance = touch_distance
 
     def _layout(self, env, rng):
         """Pick the course. Boxes are (x0, x1, z0, z1, y), ends included, y the
@@ -531,7 +536,7 @@ class ChainTask(Task):
         env.pos = [x0 + 1.5, y + 1.0, z0 + 1.5]
         env.yaw = float(rng.uniform(-180, 180))
 
-        # One waypoint per platform after the pad: the middle of its top
+        # One waypoint per platform after the pad (the middle of its top), then the diamond
         kept, dropped = [], 0
         for k in range(1, len(pads)):
             last = k == len(pads) - 1
@@ -542,6 +547,8 @@ class ChainTask(Task):
                 dropped = 0
         self._targets = [pads[k] for k in kept]
         env.waypoints = [((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2) for x0, x1, z0, z1, y in self._targets]
+        gx, gy, gz = env.goal
+        env.waypoints.append((gx + 0.5, float(gy), gz + 0.5))      # at the diamond's foot, level with the platform top
         env.waypoint_index = 0
 
         # Distance from each waypoint to the end of the route
@@ -555,7 +562,14 @@ class ChainTask(Task):
         return (env.on_ground and y + 1 - 1e-6 <= env.pos[1] <= y + 2 + 1e-6
                 and x0 - 0.3 < env.pos[0] < x1 + 1.3 and z0 - 0.3 < env.pos[2] < z1 + 1.3)
 
+    def _at_diamond(self, env):
+        return (env.on_ground and env.pos[1] >= env.goal[1] - 1e-6
+                and env.horizontal_distance_to_goal() < self.touch_distance)
+
     def update(self, env):
+        if self._at_diamond(env):
+            env.waypoint_index = len(env.waypoints)
+            return
         for i in range(len(self._targets) - 1, env.waypoint_index - 1, -1):
             if self._standing_on(env, self._targets[i]):
                 env.waypoint_index = i + 1
