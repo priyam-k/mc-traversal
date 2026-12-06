@@ -111,6 +111,7 @@ class MinecraftEnv(gym.Env):
         break_ticks=25,
         shaping="discounted",
         gamma=0.99,
+        step_penalty=None,
         render_mode=None,
         task_kwargs=None,
     ):
@@ -145,6 +146,9 @@ class MinecraftEnv(gym.Env):
                           success or death reward.
         gamma         discount used by shaping="discounted"; set it to the
                       same value as the learning algorithm's gamma
+        step_penalty  cost of each decision, instead of the task's own (0.01).
+                      Halve it along with action_repeat to keep the cost of
+                      a second the same.
         """
         from .tasks import make_task
 
@@ -169,6 +173,7 @@ class MinecraftEnv(gym.Env):
         self.gamma = gamma
         self.render_mode = render_mode
         self.task = make_task(task, **(task_kwargs or {}))
+        self.step_penalty = self.task.step_penalty if step_penalty is None else step_penalty
 
         n_turn = len(self.turn_bins)
         self.action_space = spaces.MultiDiscrete([3, 3, 2, 2, 2, 2, 2, n_turn, n_turn])
@@ -654,7 +659,7 @@ class MinecraftEnv(gym.Env):
         self.steps += 1
 
         terminated, success, bonus = self.task.outcome(self)
-        reward = bonus - self.task.step_penalty
+        reward = bonus - self.step_penalty
         if not terminated and self.shaping != "none":
             phi = self.task.potential(self)
             discount = self.gamma if self.shaping == "discounted" else 1.0

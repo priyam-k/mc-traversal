@@ -27,6 +27,11 @@ parser.add_argument("--shaping", choices=["discounted", "none"], default="discou
 parser.add_argument("--ticks", type=int, default=4,
                     help="game ticks each decision is held for (20 ticks = 1 second); the time limit "
                          "stays 60 seconds, so fewer ticks means more decisions per episode")
+parser.add_argument("--gamma", type=float, default=0.99,
+                    help="discount per decision, for PPO and for the reward shaping; 0.99 is the SB3 default. "
+                         "At 2 ticks, 0.995 looks as far ahead in game time as 0.99 does at 4")
+parser.add_argument("--step-penalty", type=float, default=None,
+                    help="cost of each decision (default: the task's own, 0.01)")
 parser.add_argument("--ent-coef", type=float, default=0.0,
                     help="PPO entropy bonus weight; 0.0 is the SB3 default")
 parser.add_argument("--clip-range", type=float, default=0.2,
@@ -39,6 +44,10 @@ run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.nam
 env_options = {"grid_frame": args.grid_frame, "grid": args.grid, "shaping": args.shaping}
 if args.ticks != 4:
     env_options |= {"action_repeat": args.ticks, "max_steps": 1200 // args.ticks}
+if args.gamma != 0.99:
+    env_options["gamma"] = args.gamma
+if args.step_penalty is not None:
+    env_options["step_penalty"] = args.step_penalty
 if args.init:
     # the loaded policy only makes sense on the observations it learned from
     _, env_options = run_options.load(args.init)
@@ -54,11 +63,11 @@ env = make_vec_env(
 
 if args.init:
     model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1,
-                     ent_coef=args.ent_coef, clip_range=args.clip_range)
+                     ent_coef=args.ent_coef, clip_range=args.clip_range, gamma=args.gamma)
     model.set_random_seed(args.seed)
 else:
     model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
-                clip_range=args.clip_range)
+                clip_range=args.clip_range, gamma=args.gamma)
 
 model.learn(total_timesteps=args.steps)
 model.save(f"runs/{run_name}/model")
