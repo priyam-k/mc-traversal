@@ -27,4 +27,6 @@ uv run python -m env.test_env
 uv run train.py --task chain --seed 0 --steps 1000000
 uv run eval.py --task chain --seed 0
 uv run -m pretty ppo_chain_seed0 --episodes 3
+uv run -m pretty ppo_chain_seed0 --respawn 10          # second chances from the last waypoint
+uv run breakdown.py ppo_chain_seed0 --retries 20      # per-link success, and retries of the links it fails
 ```
