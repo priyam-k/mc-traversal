@@ -55,6 +55,8 @@ parser.add_argument("--back-start", type=int, default=None,
 parser.add_argument("--clone-steps", type=int, default=0,
                     help="gradient steps of the cloning term before each round: toward the demo's keys, at and "
                          "before the frontier (see clone.py). 0 is off; PPO takes 2,560 steps a round")
+parser.add_argument("--clone-window", type=int, default=4,
+                    help="demo points just after the frontier that are still cloned")
 args = parser.parse_args()
 
 run_name = f"ppo_{args.task}_seed{args.seed}" if args.name is None else args.name
@@ -95,7 +97,7 @@ if max(env.env_method("call_task", "demo_points")) > 0:
     callback = BackwardCurriculum(threshold=args.back_threshold, spread=args.back_spread, start=args.back_start,
                                   log_path=f"runs/{run_name}/curriculum.csv")
     if args.clone_steps:
-        callback = CallbackList([callback, CloneDemo(callback, env_options, steps=args.clone_steps)])
+        callback = CallbackList([callback, CloneDemo(callback, env_options, steps=args.clone_steps, window=args.clone_window)])
 
 model.learn(total_timesteps=args.steps, callback=callback)
 model.save(f"runs/{run_name}/model")
