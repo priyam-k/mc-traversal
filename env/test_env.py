@@ -1390,6 +1390,19 @@ def test_block_model():
     assert 0.0 <= planner.route_chance(model, env.task, route, describe=blockplan.describe) <= 1.0
 
 
+def test_show_lava_off():
+    # With lava drawn as air a course looks the same at every height: no cell of the grid reads below zero
+    for show in (True, False):
+        env = MinecraftEnv(task="chain", grid="front", grid_frame="agent", show_lava=show)
+        low = 0
+        for seed in range(30):
+            obs, _ = env.reset(seed=seed)
+            low += (obs[-int(np.prod(env._grid_shape)):] < 0).any()
+        assert (low > 0) == show
+    env.set_block(1, 1, 1, LAVA)                             # and a block placed later is drawn the same way
+    assert (env._obs_world >= 0).all()
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)

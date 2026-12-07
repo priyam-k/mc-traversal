@@ -40,6 +40,8 @@ parser.add_argument("--gamma", type=float, default=0.99,
                          "At 2 ticks, 0.995 looks as far ahead in game time as 0.99 does at 4")
 parser.add_argument("--step-penalty", type=float, default=None,
                     help="cost of each decision (default: the task's own, 0.01)")
+parser.add_argument("--lava", choices=["shown", "hidden"], default="shown",
+                    help="hidden: the block grid shows lava as air (see show_lava in env/mc_env.py)")
 parser.add_argument("--ent-coef", type=float, default=0.0,
                     help="PPO entropy bonus weight; 0.0 is the SB3 default")
 parser.add_argument("--clip-range", type=float, default=0.2,
@@ -82,6 +84,8 @@ if args.gamma != 0.99:
     env_options["gamma"] = args.gamma
 if args.step_penalty is not None:
     env_options["step_penalty"] = args.step_penalty
+if args.lava == "hidden":
+    env_options["show_lava"] = False
 if args.init:
     # the loaded policy only makes sense on the observations it learned from
     _, env_options = run_options.load(args.init)

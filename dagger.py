@@ -57,6 +57,9 @@ parser.add_argument("--width", type=int, default=256, help="units in each of the
 parser.add_argument("--rounds", type=int, default=10, help="rounds after round 0")
 parser.add_argument("--decisions", type=int, default=150_000, help="states kept per round")
 parser.add_argument("--steps", type=int, default=4000, help="gradient steps per round, on batches of 1024 states")
+parser.add_argument("--lava", choices=["shown", "hidden"], default="shown",
+                    help="hidden: teachers and student see lava as air (see show_lava in env/mc_env.py), "
+                         "whatever the teachers were trained on")
 parser.add_argument("--seed", type=int, default=0)
 args = parser.parse_args()
 
@@ -67,6 +70,8 @@ rng = np.random.default_rng(args.seed)
 _, env_options = run_options.load(args.generalist)
 if run_options.load(args.specialist)[1] != env_options:
     raise SystemExit("The teachers were trained on different observations or keys; one student cannot copy both.")
+if args.lava == "hidden":
+    env_options["show_lava"] = False
 teachers = {"generalist": PPO.load(f"runs/{args.generalist}/model", device="cpu").policy,
             "specialist": PPO.load(f"runs/{args.specialist}/model", device="cpu").policy}
 
