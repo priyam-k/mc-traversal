@@ -1525,6 +1525,8 @@ TASKS = {
     "scatterf": partial(ScatterTask, router="random", off_route=1.0, neo=0.25, start_anywhere=0.5),
     "chainx": partial(ChainTask, diag=0.8, stack=1.0, dneo=0.15),
     "mixfocus": partial(MixTask, ("chainx", "neos", "scatterf"), (0.3, 0.15, 0.55)),
+    # Everything at once, the 3-block neo included (the courses dagger.py merges policies on)
+    "mixall": partial(MixTask, ("chainx", "neos", "scatterf", "sprawlr", "neo3spec"), (0.19, 0.09, 0.34, 0.13, 0.25)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
