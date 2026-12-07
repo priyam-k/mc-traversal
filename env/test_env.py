@@ -1403,6 +1403,21 @@ def test_show_lava_off():
     assert (env._obs_world >= 0).all()
 
 
+def test_wall_margin():
+    # 3-block neo courses keep the wall 6 blocks from the world's edge; other chains are as they were
+    for task, least in (("neo3only", 6), ("neo3back", 6)):
+        env = neo3_env(task)
+        for seed in range(60):
+            env.reset(seed=seed)
+            x0, x1, z0, z1, _ = env.task.walls[0]
+            assert min(x0, 31 - x1, z0, 31 - z1) >= least
+    env, near = MinecraftEnv(task="neos"), 0
+    for seed in range(60):
+        env.reset(seed=seed)
+        near += any(min(x0, 31 - x1, z0, 31 - z1) < 6 for x0, x1, z0, z1, _ in env.task.walls)
+    assert near > 0
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)

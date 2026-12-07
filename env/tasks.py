@@ -461,6 +461,11 @@ class ChainTask(Task):
                out of the step, on the other it is on the way in.
     touch_distance  how close (seen from above, to the diamond's middle) counts
                as reaching it. Right up against it is 0.8.
+    wall_margin  fewest blocks of world between a neo's wall and the world's
+               edge. Outside the world is air to fall through, but the block
+               grid shows it as solid, so a wall near the edge looks shut in
+               on that side. The 3-block neo, which swings wide of its wall,
+               was never set up for with the edge 4 blocks away or nearer.
     """
 
     RUNWAY = 4          # free path blocks before a neo's wall, and after it (as in NeoTask)
@@ -468,13 +473,13 @@ class ChainTask(Task):
     STACK_HEIGHT = 2    # blocks stacked on the block beside a take-off (see `stack`)
 
     def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
-                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, dneo=0.0, touch_distance=1.3):
+                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, dneo=0.0, touch_distance=1.3, wall_margin=0):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
         self.neo, self.neo_len, self.diag, self.stack, self.dneo = neo, tuple(neo_len), diag, stack, dneo
-        self.touch_distance = touch_distance
+        self.touch_distance, self.wall_margin = touch_distance, wall_margin
 
     def _layout(self, env, rng):
         """Pick the course. Boxes are (x0, x1, z0, z1, y), ends included, y the
@@ -596,6 +601,8 @@ class ChainTask(Task):
                 kind, joined, wall = "jump", False, None
 
             if not (1 <= ground[0] and ground[1] <= X - 2 and 1 <= ground[2] and ground[3] <= Z - 2):
+                return None
+            if wall is not None and min(wall[0], X - 1 - wall[1], wall[2], Z - 1 - wall[3]) < self.wall_margin:
                 return None
             # At least one block clear of everything else. A neo's path joins
             # the platform it starts from, but nothing may come within two
@@ -1463,7 +1470,7 @@ class NeoBackTask(ChainTask):
     def __init__(self, demo="neo3", start=None, spread=0.5, **kwargs):
         from .demo import Demo
         self.demo = Demo.load(demo)
-        super().__init__(jumps=1, neo=1.0, neo_len=(self.demo.wall_len,), **kwargs)
+        super().__init__(jumps=1, neo=1.0, neo_len=(self.demo.wall_len,), **{"wall_margin": 6, **kwargs})
         self.demo_start, self.spread = len(self.demo) - 1, spread
         if start is not None:
             self.set_demo_start(start)
@@ -1499,7 +1506,7 @@ TASKS = {
     # standstill at the wall: it needs a run-up and two jumps in a row.
     "neos3": partial(ChainTask, jumps=(1, 2), neo=1.0, neo_len=(1, 2, 3)),
     "combo3": partial(ChainTask, neo=0.3, neo_len=(1, 2, 3)),
-    "neo3only": partial(ChainTask, jumps=1, neo=1.0, neo_len=(3,)),     # the pad, one 3-block neo, the diamond
+    "neo3only": partial(ChainTask, jumps=1, neo=1.0, neo_len=(3,), wall_margin=6),   # the pad, one 3-block neo, the diamond
     "neo3back": NeoBackTask,                                # that course, started from a point of a recorded run
     # The 3-block neo alone, mostly from the demo and a quarter from the pad
     "neo3spec": partial(MixTask, ("neo3back", "neo3only"), (0.75, 0.25)),
