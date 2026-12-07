@@ -1390,17 +1390,31 @@ def test_block_model():
     assert 0.0 <= planner.route_chance(model, env.task, route, describe=blockplan.describe) <= 1.0
 
 
-def test_show_lava_off():
-    # With lava drawn as air a course looks the same at every height: no cell of the grid reads below zero
-    for show in (True, False):
-        env = MinecraftEnv(task="chain", grid="front", grid_frame="agent", show_lava=show)
+def test_lava_hidden_and_channel():
+    # Hidden, a course looks the same at every height: no cell of the grid reads below zero
+    n = 7 * 6 * 11
+    for lava in ("shown", "hidden"):
+        env = MinecraftEnv(task="chain", grid="front", grid_frame="agent", lava=lava)
         low = 0
         for seed in range(30):
             obs, _ = env.reset(seed=seed)
-            low += (obs[-int(np.prod(env._grid_shape)):] < 0).any()
-        assert (low > 0) == show
+            low += (obs[-n:] < 0).any()
+        assert (low > 0) == (lava == "shown")
     env.set_block(1, 1, 1, LAVA)                             # and a block placed later is drawn the same way
     assert (env._obs_world >= 0).all()
+    # In a channel: the hidden observation, then a grid that is 1 exactly where the shown one is -1
+    shown, hidden, channel = (MinecraftEnv(task="chain", grid="front", grid_frame="agent", lava=lava)
+                              for lava in ("shown", "hidden", "channel"))
+    assert channel.observation_space.shape == (HEAD_SIZE + 2 * n,)
+    seen = 0
+    for seed in range(30):
+        a, b, c = (env.reset(seed=seed)[0] for env in (shown, hidden, channel))
+        for _ in range(10):
+            assert np.array_equal(c[:-n], b) and np.array_equal(c[-n:], (a[-n:] < 0).astype(np.float32))
+            seen += c[-n:].sum()
+            action = shown.action_space.sample()
+            a, b, c = (env.step(action)[0] for env in (shown, hidden, channel))
+    assert seen > 0
 
 
 def test_wall_margin():

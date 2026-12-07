@@ -117,7 +117,7 @@ class MinecraftEnv(gym.Env):
         shaping="discounted",
         gamma=0.99,
         step_penalty=None,
-        show_lava=True,
+        lava="shown",
         render_mode=None,
         task_kwargs=None,
     ):
@@ -155,12 +155,22 @@ class MinecraftEnv(gym.Env):
         step_penalty  cost of each decision, instead of the task's own (0.01).
                       Halve it along with action_repeat to keep the cost of
                       a second the same.
-        show_lava     False: the block grid shows lava as air. Lava only ever
-                      lies on the world's floor, and the grid reaches two
-                      layers below the feet, so it is seen from the lowest
-                      two heights and from nowhere else: a course there looks
-                      different from the same course higher up, for no
-                      difference in how it is played.
+        lava          how the block grid shows lava.
+                      "shown": as -1, in the same cells that hold 1 for solid.
+                      "hidden": as air. Lava only ever lies on the world's
+                          floor, and the grid reaches two layers below the
+                          feet, so it is seen from the lowest two heights and
+                          from nowhere else: a course there looks different
+                          from the same course higher up, for no difference
+                          in how it is played.
+                      "channel": in a second grid of its own (1 lava, 0 not),
+                          after the first, which then holds only solid or
+                          not. To a weight that reads a cell for ground,
+                          lava no longer counts as the opposite of ground.
+                          The first part of the observation is exactly the
+                          "hidden" one, so a policy can be given the second
+                          grid with weights of zero and start out playing as
+                          it does with lava hidden (see widen.py).
         """
         from .tasks import make_task
 
@@ -170,6 +180,8 @@ class MinecraftEnv(gym.Env):
             raise ValueError("grid='front' needs grid_frame='agent'")
         if shaping not in ("discounted", "difference", "none"):
             raise ValueError("shaping must be 'discounted', 'difference' or 'none'")
+        if lava not in ("shown", "hidden", "channel"):
+            raise ValueError("lava must be 'shown', 'hidden' or 'channel'")
 
         self.size = tuple(size)
         self.action_repeat = action_repeat
@@ -183,7 +195,7 @@ class MinecraftEnv(gym.Env):
         self.break_ticks = break_ticks
         self.shaping = shaping
         self.gamma = gamma
-        self.show_lava = show_lava
+        self.lava = lava
         self.render_mode = render_mode
         self.task = make_task(task, **(task_kwargs or {}))
         self.step_penalty = self.task.step_penalty if step_penalty is None else step_penalty
@@ -198,7 +210,7 @@ class MinecraftEnv(gym.Env):
         self._grid_a, self._grid_b = np.meshgrid(ahead, side, indexing="ij")
         self._grid_y = np.arange(-view_down, view_up + 1)
         self._grid_shape = (len(ahead), len(self._grid_y), len(side))
-        n_obs = HEAD_SIZE + int(np.prod(self._grid_shape))
+        n_obs = HEAD_SIZE + int(np.prod(self._grid_shape)) * (2 if lava == "channel" else 1)
         self.observation_space = spaces.Box(-5.0, 5.0, shape=(n_obs,), dtype=np.float32)
 
         # Padding of the observation copy of the world, so lookups never leave
@@ -247,7 +259,7 @@ class MinecraftEnv(gym.Env):
     def set_block(self, x, y, z, block):
         self.blocks[x, y, z] = block
         p = self._pad
-        self._obs_world[x + p, y + self._pad_y[0], z + p] = _obs_code(block) if self.show_lava else max(_obs_code(block), 0.0)
+        self._obs_world[x + p, y + self._pad_y[0], z + p] = _obs_code(block) if self.lava != "hidden" else max(_obs_code(block), 0.0)
 
     def fill(self, x0, x1, y0, y1, z0, z1, block):
         """Fill the box [x0, x1) x [y0, y1) x [z0, z1) with one block type."""
@@ -265,14 +277,14 @@ class MinecraftEnv(gym.Env):
 
     def _rebuild_obs_world(self):
         """Copy of the world used for the observation grid: 1 solid, -1 lava
-        (0 with show_lava off), 0 air, padded so that the side walls read as solid."""
+        (0 with lava="hidden"), 0 air, padded so that the side walls read as solid."""
         X, Y, Z = self.size
         p = self._pad
         lo, hi = self._pad_y
         w = np.ones((X + 2 * p, Y + lo + hi, Z + 2 * p), dtype=np.float32)
         inner = np.zeros((X, Y + lo + hi, Z), dtype=np.float32)
         inner[:, lo:lo + Y, :][np.isin(self.blocks, SOLID)] = 1.0
-        if self.show_lava:
+        if self.lava != "hidden":
             inner[:, lo:lo + Y, :][self.blocks == LAVA] = -1.0
         w[p:p + X, :, p:p + Z] = inner
         self._obs_world = w
@@ -566,6 +578,8 @@ class MinecraftEnv(gym.Env):
          22    blocks left to place
          23-24 position inside the current block, x and z
          25+   block grid around the feet: 1 solid, -1 lava, 0 air.
+               With lava="channel", two grids one after the other: 1 solid
+               and 0 not, then 1 lava and 0 not.
                Flattened in (a, y, b) order, y from view_down below the feet
                to view_up above. With grid_frame="world", a and b are the
                world's x and z. With grid_frame="agent", a counts blocks
@@ -624,7 +638,8 @@ class MinecraftEnv(gym.Env):
         iy = feet + self._grid_y + self._pad_y[0]
         grid = self._obs_world[ix[:, None, :], iy[None, :, None], iz[:, None, :]]
 
-        obs = np.concatenate([np.asarray(head, dtype=np.float32), grid.ravel()])
+        grids = [grid.ravel()] if self.lava != "channel" else [np.maximum(grid, 0.0).ravel(), (grid < 0.0).ravel()]
+        obs = np.concatenate([np.asarray(head, dtype=np.float32), *grids], dtype=np.float32)
         return np.clip(obs, -5.0, 5.0)
 
     # ---------------------------------------------------------- Gymnasium API
