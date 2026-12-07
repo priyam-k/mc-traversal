@@ -17,6 +17,7 @@ parkour between them. A Fabric mod runs the policy in the real game.
 - `plan_eval.py` — fits that model for a run, then compares ways of choosing the route on the same courses
 - `blockplan.py` — the same from the blocks alone: finds the surfaces and the moves on offer in a block array, and prices a move with a small network that reads a height map of the ground around it
 - `clone.py` — cloning term: nudges the policy toward the demo's keys at the points the curriculum has not reached yet
+- `dagger.py` — merges trained policies into one new network of any size: the student plays, each course's teacher says what it would have done
 
 ## Plan
 
@@ -39,6 +40,7 @@ uv run breakdown.py ppo_chain_seed0 --retries 20      # per-link success, and re
 uv run train.py --task mixback --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # 3-block neos, from the demo backwards
 uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005 --clone-steps 100   # a 3-block neo specialist
 uv run train.py --task mixsprawl --init ppo_mix_2t_fine_seed0 --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # diagonals, and sprawl courses on random routes
+uv run dagger.py --name merged_256_seed0 --width 256 --lava hidden   # one network from a generalist and the neo specialist, lava drawn as air
 uv run plan_eval.py ppo_mix_2t_fine_seed0             # fit a route planner to a policy and test it on sprawl courses
 uv run plan_eval.py ppo_mix_2t_fine_seed0 --task scatter   # the same on scatter courses: platforms in every direction, two separate routes or more
 uv run plan_eval.py ppo_mixscatter_seed0 --task scatter --model blocks --graph blocks --fit-courses 8000   # plan from the blocks alone
