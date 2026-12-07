@@ -1485,7 +1485,8 @@ class NeoBackTask(ChainTask):
         self.demo.place(env, self.walls[0], self.ways[0], self.placed, self.mirrored)
 
     def info(self, env):
-        return {"demo_start": self.placed}
+        # demo_group: the curriculum wants every group to pass, not the average (see curriculum.py)
+        return {"demo_start": self.placed, "demo_group": self.walls[0][4]}
 
     def demo_points(self):
         return len(self.demo)

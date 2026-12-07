@@ -1418,6 +1418,33 @@ def test_wall_margin():
     assert near > 0
 
 
+def test_curriculum_waits_for_every_group():
+    # The frontier moves only when the worst group of courses passes, whatever the average is
+    from curriculum import BackwardCurriculum
+
+    class Model:                                 # a stand-in for what SB3 hands a callback
+        logger = type("Log", (), {"record": lambda self, *args: None})()
+
+        def get_env(self):
+            return type("Envs", (), {"env_method": lambda self, *args: [44]})()
+
+    cb = BackwardCurriculum(threshold=0.5, min_episodes=50, min_group=15)
+    cb.model = Model()
+    cb._on_training_start()
+    assert cb.index == 43
+
+    def round_of(rates):
+        cb.locals = {"dones": [True] * 100, "infos": [{"demo_start": cb.index, "demo_group": g, "is_success": i < 20 * r}
+                                                        for g, r in enumerate(rates) for i in range(20)]}
+        cb._on_step()
+        cb._on_rollout_end()
+
+    round_of([1.0, 1.0, 1.0, 0.0, 0.0])          # 60% on average, two groups at nothing
+    assert cb.index == 43
+    round_of([0.6, 0.6, 0.6, 0.6, 0.6])
+    assert cb.index == 42
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)
