@@ -10,6 +10,7 @@ import run_options
 from clone import CloneDemo
 from curriculum import BackwardCurriculum
 from env import MinecraftEnv
+from warmup import CriticWarmup
 from env.mc_env import FINE_TURN_BINS
 
 # cli options for easy experimentation
@@ -47,6 +48,18 @@ parser.add_argument("--ent-coef", type=float, default=0.0,
                     help="PPO entropy bonus weight; 0.0 is the SB3 default")
 parser.add_argument("--clip-range", type=float, default=0.2,
                     help="PPO clip threshold (epsilon); 0.2 is the SB3 default")
+parser.add_argument("--lr", type=float, default=3e-4, help="learning rate; 3e-4 is the SB3 default")
+parser.add_argument("--target-kl", type=float, default=None,
+                    help="stop a round's passes over its data once the policy has moved this far from the one that "
+                         "gathered it (approximate KL divergence); the SB3 default is no limit")
+parser.add_argument("--sharpen", type=float, default=1.0,
+                    help="multiply the loaded policy's logits by this before training (with --init). Training plays "
+                         "by drawing keys from the policy's chances, not by taking the likeliest. A student from "
+                         "dagger.py has much flatter chances than its teachers (entropy 3 to 4 against 1 to 1.7), so "
+                         "drawn keys play far worse than its likeliest ones: 2 or 3 brings it back to its teachers' level")
+parser.add_argument("--critic-warmup", type=int, default=0,
+                    help="decisions at the start during which only the value estimate is trained and the policy is "
+                         "held as it is (see warmup.py); for a policy that PPO did not train")
 # for tasks that start from a recorded demo (neo3back, mixback); see curriculum.py
 parser.add_argument("--back-threshold", type=float, default=0.5,
                     help="share of episodes started at the frontier (the earliest start point) that must "
@@ -103,11 +116,15 @@ env = make_vec_env(
 sizes = {"n_steps": 16_384 // args.envs, "batch_size": args.batch_size}
 if args.init:
     model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1, **sizes,
-                     ent_coef=args.ent_coef, clip_range=args.clip_range, gamma=args.gamma)
+                     ent_coef=args.ent_coef, clip_range=args.clip_range, gamma=args.gamma,
+                     learning_rate=args.lr, target_kl=args.target_kl)
     model.set_random_seed(args.seed)
+    if args.sharpen != 1.0:
+        model.policy.action_net.weight.data *= args.sharpen
+        model.policy.action_net.bias.data *= args.sharpen
 else:
     model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
-                clip_range=args.clip_range, gamma=args.gamma, **sizes)
+                clip_range=args.clip_range, gamma=args.gamma, learning_rate=args.lr, target_kl=args.target_kl, **sizes)
 
 callback = None
 if max(env.env_method("call_task", "demo_points")) > 0:
@@ -115,6 +132,9 @@ if max(env.env_method("call_task", "demo_points")) > 0:
                                   log_path=f"runs/{run_name}/curriculum.csv")
     if args.clone_steps:
         callback = CallbackList([callback, CloneDemo(callback, env_options, steps=args.clone_steps, window=args.clone_window)])
+
+if args.critic_warmup:
+    callback = CallbackList([c for c in (callback, CriticWarmup(args.critic_warmup)) if c is not None])
 
 model.learn(total_timesteps=args.steps, callback=callback)
 model.save(f"runs/{run_name}/model")
