@@ -1535,6 +1535,10 @@ TASKS = {
     "mixfocus": partial(MixTask, ("chainx", "neos", "scatterf"), (0.3, 0.15, 0.55)),
     # Everything at once, the 3-block neo included (the courses dagger.py merges policies on)
     "mixall": partial(MixTask, ("chainx", "neos", "scatterf", "sprawlr", "neo3spec"), (0.19, 0.09, 0.34, 0.13, 0.25)),
+    # The same kinds of course as whole courses, for filming and testing: every one starts on its start pad.
+    # mixall is for training: its 3-block neos start part-way through the recorded run (with no curriculum
+    # attached, at its last point, just behind the wall) and half its scatter courses start on a random platform.
+    "showall": partial(MixTask, ("chainx", "neos", "scatter", "sprawl", "neo3only")),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
