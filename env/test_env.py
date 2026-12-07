@@ -1459,6 +1459,22 @@ def test_curriculum_waits_for_every_group():
     assert cb.index == 42
 
 
+def test_anchor_course_groups():
+    # The anchor sorts courses by which task of a mix built them and by height: 0, 1, or 2 and above
+    from anchor import course_group
+
+    env = MinecraftEnv(task="mixall", grid="front", grid_frame="agent")
+    groups = set()
+    for seed in range(300):
+        env.reset(seed=seed)
+        group = course_group(env)
+        task = env.task.current
+        assert group[0] == env.task.tasks.index(task) and group[-1] in (0, 1, 2)
+        assert len(group) == (3 if hasattr(task, "current") else 2)        # the 3-block neo is a mix inside the mix
+        groups.add(group)
+    assert len(groups) == 18                                               # 6 kinds of course, 3 heights each
+
+
 def speed():
     env = MinecraftEnv(task="parkour")
     env.reset(seed=0)

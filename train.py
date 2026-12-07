@@ -7,6 +7,7 @@ from stable_baselines3.common.callbacks import CallbackList
 from stable_baselines3.common.env_util import make_vec_env
 
 import run_options
+from anchor import ReplayAnchor
 from clone import CloneDemo
 from curriculum import BackwardCurriculum
 from env import MinecraftEnv
@@ -74,6 +75,10 @@ parser.add_argument("--clone-steps", type=int, default=0,
                          "curriculum reaches the demo's start (see clone.py). 0 is off; PPO takes 2,560 steps a round")
 parser.add_argument("--clone-window", type=int, default=None,
                     help="clone only the demo points up to this many after the frontier (default: the whole demo)")
+parser.add_argument("--anchor-steps", type=int, default=0,
+                    help="gradient steps before each round that pull the policy back toward what it did when "
+                         "training began, on states from its own play then (see anchor.py); 0 is off")
+parser.add_argument("--anchor-states", type=int, default=100_000, help="states the anchor keeps")
 parser.add_argument("--envs", type=int, default=8,
                     help="environments stepped side by side. A round stays 16,384 decisions, so each gives "
                          "16,384 / envs of them; more envs gather faster because the policy is run once for all")
@@ -133,8 +138,14 @@ if max(env.env_method("call_task", "demo_points")) > 0:
     if args.clone_steps:
         callback = CallbackList([callback, CloneDemo(callback, env_options, steps=args.clone_steps, window=args.clone_window)])
 
-if args.critic_warmup:
-    callback = CallbackList([c for c in (callback, CriticWarmup(args.critic_warmup)) if c is not None])
+extra = [CriticWarmup(args.critic_warmup)] if args.critic_warmup else []
+if args.anchor_steps:
+    # made after --sharpen, so the policy anchored to is the sharpened one
+    back = (args.back_start, args.back_spread) if callback is not None and args.back_start is not None else None
+    extra.append(ReplayAnchor(args.task, env_options, steps=args.anchor_steps, states=args.anchor_states, back=back,
+                              seed=args.seed))
+if extra:
+    callback = CallbackList([c for c in (callback, *extra) if c is not None])
 
 model.learn(total_timesteps=args.steps, callback=callback)
 model.save(f"runs/{run_name}/model")
