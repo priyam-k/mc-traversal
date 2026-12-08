@@ -9,3 +9,5 @@ demo/
 mod/.gradle/
 mod/build/
 mod/run/
+
+.idea/
