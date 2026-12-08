@@ -7,9 +7,13 @@ import net.minecraft.world.phys.Vec2;
 
 public class PolicyInput extends ClientInput{
     private final Options options;
+    private Input policyInput;
+    private boolean inputFromPolicy; // True = policy is giving input, False = normal behavior
 
-    public PolicyInput(final Options options) {
+    public PolicyInput(final Options options, Input policyInput, boolean inputFromPolicy) {
         this.options = options;
+        this.policyInput = policyInput;
+        this.inputFromPolicy = inputFromPolicy;
     }
 
     private static float calculateImpulse(final boolean positive, final boolean negative) {
@@ -20,17 +24,38 @@ public class PolicyInput extends ClientInput{
         }
     }
 
+    public void setPolicyInput(Input policyInput) {
+        this.policyInput = policyInput;
+    }
+
+    public Input getPolicyInput() {
+        return policyInput;
+    }
+
+    public void setInputFromPolicy(boolean inputFromPolicy) {
+        this.inputFromPolicy = inputFromPolicy;
+    }
+
+    public boolean getInputFromPolicy() {
+        return inputFromPolicy;
+    }
+
     @Override
     public void tick() {
-        this.keyPresses = new Input(
-                true,
-                this.options.keyDown.isDown(),
-                this.options.keyLeft.isDown(),
-                this.options.keyRight.isDown(),
-                true,
-                this.options.keyShift.isDown(),
-                true
-        );
+        if (inputFromPolicy) {
+            this.keyPresses = this.policyInput;
+        } else {
+            this.keyPresses = new Input(
+                    this.options.keyUp.isDown(),
+                    this.options.keyDown.isDown(),
+                    this.options.keyLeft.isDown(),
+                    this.options.keyRight.isDown(),
+                    this.options.keyJump.isDown(),
+                    this.options.keyShift.isDown(),
+                    this.options.keySprint.isDown()
+            );
+        }
+
         float forwardImpulse = calculateImpulse(this.keyPresses.forward(), this.keyPresses.backward());
         float leftImpulse = calculateImpulse(this.keyPresses.left(), this.keyPresses.right());
         this.moveVector = new Vec2(leftImpulse, forwardImpulse).normalized();
