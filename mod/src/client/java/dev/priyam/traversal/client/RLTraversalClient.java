@@ -11,7 +11,8 @@ import org.slf4j.LoggerFactory;
 public class RLTraversalClient implements ClientModInitializer {
 
 	public static final Logger LOGGER = RLTraversal.LOGGER;
-	public long tickCount = 0;
+	private long tickCount = 0;
+	private PolicyInput policyInput = null;
 
 	@Override
 	public void onInitializeClient() {
@@ -19,26 +20,33 @@ public class RLTraversalClient implements ClientModInitializer {
 		LOGGER.info("Hello fabric from client!");
 
 		ClientTickEvents.START_CLIENT_TICK.register(client -> {
+
+			// first tick: initialize policyInput with the client options
+			if (this.policyInput == null) {
+				this.policyInput = new PolicyInput(client.options, Input.EMPTY, true);
+			}
+
 			// null check to wait until player is generated
 			// so we don't try to attach in menu screen or similar when there's no player
-			if (client.player != null) {
+			if (client.player != null && !client.isPaused()) {
 
-				// replace default KeyboardInput with PolicyInput
-				if (client.player.input instanceof KeyboardInput) {
-					// currently standard game input, not our overriden one
-					//	-> likely KeyboardInput
-					// so attach a new "dummy" PolicyInput that we can control
-					client.player.input = new PolicyInput(client.options, Input.EMPTY, true);
+				// if current ClientInput is not our PolicyInput, replace it
+				// (by default its a ClientInput, then initialized to KeyboardInput,
+				// 		we want to replace with our own)
+				if (client.player.input != this.policyInput) {
+					client.player.input = this.policyInput;
 				}
 
+				// GET STATE
 				if (this.tickCount % 20 == 0) {
 					LOGGER.info("tickCount:{}, pos:{}", this.tickCount, client.player.position());
 				}
 
 				// do policy stuff
+				// state -> action
 
-//				assert client.player.input instanceof PolicyInput;
-				((PolicyInput) client.player.input).setPolicyInput(new Input(
+				// SET ACTION
+				this.policyInput.setPolicyInput(new Input(
 						true,
 						false,
 						false,
