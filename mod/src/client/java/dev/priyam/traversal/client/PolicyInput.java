@@ -8,12 +8,12 @@ import net.minecraft.world.phys.Vec2;
 public class PolicyInput extends ClientInput{
     private final Options options;
     private Input policyInput;
-    private boolean inputFromPolicy; // True = policy is giving input, False = normal behavior
+    private boolean policyModeEnabled; // True = policy is giving input, False = normal behavior
 
-    public PolicyInput(final Options options, Input policyInput, boolean inputFromPolicy) {
+    public PolicyInput(final Options options, Input policyInput, boolean policyModeEnabled) {
         this.options = options;
         this.policyInput = policyInput;
-        this.inputFromPolicy = inputFromPolicy;
+        this.policyModeEnabled = policyModeEnabled;
     }
 
     private static float calculateImpulse(final boolean positive, final boolean negative) {
@@ -32,17 +32,17 @@ public class PolicyInput extends ClientInput{
         return policyInput;
     }
 
-    public void setInputFromPolicy(boolean inputFromPolicy) {
-        this.inputFromPolicy = inputFromPolicy;
+    public void setPolicyModeEnabled(boolean policyModeEnabled) {
+        this.policyModeEnabled = policyModeEnabled;
     }
 
-    public boolean getInputFromPolicy() {
-        return inputFromPolicy;
+    public boolean getPolicyModeEnabled() {
+        return policyModeEnabled;
     }
 
     @Override
     public void tick() {
-        if (inputFromPolicy) {
+        if (policyModeEnabled) {
             this.keyPresses = this.policyInput;
         } else {
             this.keyPresses = new Input(

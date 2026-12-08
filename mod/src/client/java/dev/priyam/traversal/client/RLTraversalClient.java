@@ -3,11 +3,17 @@ package dev.priyam.traversal.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.priyam.traversal.RLTraversal;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Input;
 import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.net.Socket;
 
 
 public class RLTraversalClient implements ClientModInitializer {
@@ -16,8 +22,81 @@ public class RLTraversalClient implements ClientModInitializer {
 	private long tickCount = 0;
 	private PolicyInput policyInput = null;
 	private KeyMapping toggleInput;
-
 	private int savedSprintWindow = 7;
+
+	private Socket policySocket;
+	private static final String SOCKET_IP = "127.0.0.1";
+	private static final int SOCKET_PORT = 4242;
+
+	/**
+	 * Enable policy mode, including connecting to the policySocket and disabling double-tap sprint
+	 * @param client: player client (used for sprint window options)
+	 * @return `true` if policyMode successfully enabled, `false` if connection failed and policyMode not enabled
+	 */
+	private boolean enablePolicyMode(Minecraft client) {
+		if (this.policyInput == null) {
+			// policyInput not attached yet
+			LOGGER.warn("Tried to enable policyMode but policyInput not attached yet");
+			return false;
+		} else if (this.policyInput.getPolicyModeEnabled()) {
+			// policyMode already enabled, nothing to do
+			LOGGER.info("tried to enable policyMode but was already enabled -- no-op");
+			return true;
+		}
+
+		// connect to policy socket
+		try {
+			this.policySocket = new Socket(SOCKET_IP, SOCKET_PORT);
+        } catch (IOException e) {
+			// return false if connection failed
+            LOGGER.warn("Failed to open new socket when enabling policy mode: {}", e.getMessage());
+			return false;
+        }
+
+		// enable policy mode
+		policyInput.setPolicyModeEnabled(true);
+
+		// save sprintWindow and set to 0 to disable double-tap sprint for policy
+		this.savedSprintWindow = client.options.sprintWindow().get();
+		client.options.sprintWindow().set(0);
+
+		// everything succeeded and policy mode is active!
+		LOGGER.info("Enabled policy mode and connected to policySocket successfully!");
+		return true;
+	}
+
+	/**
+	 * Disable policy mode, including disconnecting from the policySocket and restoring double-tap sprint
+	 * @param client: player client (used for sprint window options)
+	 */
+	private void disablePolicyMode(Minecraft client) {
+		if (this.policyInput == null || !this.policyInput.getPolicyModeEnabled()) {
+			// either policyInput not attached yet, or policyMode is already disabled
+			LOGGER.debug("tried to disable policyMode but either policyInput not attached yet or policyMode already disabled");
+			return;
+		}
+
+		// close socket
+		if (this.policySocket != null) {
+			try {
+				this.policySocket.close();
+			} catch (IOException e) {
+				LOGGER.error("Failed to close non-null socket when disabling policy mode", e);
+			} finally {
+                this.policySocket = null;
+            }
+		} else {
+			LOGGER.info("Strangely, policySocket was already null when attempting to disable policy mode");
+		}
+
+		// disable policy mode
+		policyInput.setPolicyModeEnabled(false);
+
+		// restore previous sprintWindow
+		client.options.sprintWindow().set(this.savedSprintWindow);
+
+		LOGGER.info("Disabled policy mode and closed socket!");
+	}
 
 	@Override
 	public void onInitializeClient() {
@@ -27,6 +106,12 @@ public class RLTraversalClient implements ClientModInitializer {
 		toggleInput = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Toggle RL policy input", InputConstants.KEY_P, KeyMapping.Category.MISC)
 		);
+
+		ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> {
+			disablePolicyMode(client);
+		});
+
+		ClientLifecycleEvents.CLIENT_STOPPING.register(this::disablePolicyMode);
 
 		ClientTickEvents.START_CLIENT_TICK.register(client -> {
 
@@ -38,15 +123,17 @@ public class RLTraversalClient implements ClientModInitializer {
 
 			// toggle policy on/off
 			while (toggleInput.consumeClick()) {
-				policyInput.setInputFromPolicy(!policyInput.getInputFromPolicy());
-
-				// save/reload savedSprintWindow option if InputFromPolicy toggled on/off
-				// set to 0 if InputFromPolicy to prevent double tap W to start sprint
-				if (policyInput.getInputFromPolicy()) {
-					this.savedSprintWindow = client.options.sprintWindow().get();
-					client.options.sprintWindow().set(0);
+				if (policyInput.getPolicyModeEnabled()) {
+					// falling edge -- turning off policy
+					disablePolicyMode(client);
 				} else {
-					client.options.sprintWindow().set(this.savedSprintWindow);
+					// rising edge -- turning on policy
+
+					if (!enablePolicyMode(client)) {
+//						LOGGER.error("Failed to connect to policySocket and enable policy mode");
+						// give player warning here
+						
+					}
 				}
 			}
 
@@ -63,7 +150,7 @@ public class RLTraversalClient implements ClientModInitializer {
 				}
 
 				// if the input is supposed to be coming from the policy
-				if (policyInput.getInputFromPolicy()) {
+				if (policyInput.getPolicyModeEnabled()) {
 					// GET STATE
 					if (this.tickCount % 20 == 0) {
 						LOGGER.info("tickCount:{}, pos:{}", this.tickCount, client.player.position());
@@ -84,7 +171,7 @@ public class RLTraversalClient implements ClientModInitializer {
 					));
 				}
 
-				// incremenet tick-count (only if player exists and client not paused)
+				// increment tick-count (only if player exists and client not paused)
 				// so that we only count ticks when game advances
 				this.tickCount++;
 
