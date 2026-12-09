@@ -32,7 +32,11 @@ public class RLTraversalClient implements ClientModInitializer {
 	private long tickCount = 0;
 	private PolicyInput policyInput = null;
 	private KeyMapping toggleInput;
+
 	private int savedSprintWindow = 7;
+	private boolean smoothPrevRot = false;
+	private float prevYRot = 0;
+	private float prevXRot = 0;
 
 	private static final String SOCKET_IP = "127.0.0.1";
 	private static final int SOCKET_PORT = 4242;
@@ -237,6 +241,7 @@ public class RLTraversalClient implements ClientModInitializer {
 
 		// parse and SET action
 		try {
+			// normal action
 			JsonObject reply = JsonParser.parseString(actionResponse).getAsJsonObject();
 			this.policyInput.setPolicyInput(new Input(
 					reply.get("forward").getAsBoolean(),
@@ -247,10 +252,17 @@ public class RLTraversalClient implements ClientModInitializer {
 					reply.get("shift").getAsBoolean(),
 					reply.get("sprint").getAsBoolean()
 			));
-			client.player.setYRot(client.player.getYRot() + reply.get("turn").getAsFloat());
+
+			// player rotation
+			// save previous rotation vals for smooth rotation rendering
+			this.prevXRot = client.player.getXRot();
+			this.prevYRot = client.player.getYRot();
+			this.smoothPrevRot = true;
+			// set new rotation
 			client.player.setXRot(
 					Mth.clamp(client.player.getXRot() + reply.get("look").getAsFloat(), -90, 90)
 			);
+			client.player.setYRot(client.player.getYRot() + reply.get("turn").getAsFloat());
 		} catch (JsonParseException e) {
 			// malformed JSON
 			LOGGER.error("Policy server sent malformed action JSON:", e);
@@ -336,6 +348,15 @@ public class RLTraversalClient implements ClientModInitializer {
 
 			}
 
+		});
+
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			// set previous rotation values so renderer can smooth rotation
+			if (this.smoothPrevRot && client.player != null) {
+				client.player.xRotO = this.prevXRot;
+				client.player.yRotO = this.prevYRot;
+				this.smoothPrevRot = false;
+			}
 		});
 
 	}
