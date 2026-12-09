@@ -19,7 +19,7 @@ while True:
             # get state
             state = json.loads(line)
             print(state)
-            # convery state to obs
+            # convert state to obs
 
             # convert obs to action
             # action, _ = model.predict(obs, deterministic=True)
@@ -31,7 +31,7 @@ while True:
                 "backward": False,
                 "left": False,
                 "right": False,
-                "jump": True,
+                "jump": False,
                 "shift": True,
                 "sprint": False
             }

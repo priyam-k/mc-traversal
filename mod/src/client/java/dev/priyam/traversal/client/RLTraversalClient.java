@@ -12,7 +12,11 @@ import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Vec3i;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.player.Input;
+import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
 
 import java.io.*;
@@ -159,6 +163,100 @@ public class RLTraversalClient implements ClientModInitializer {
 		}
 	}
 
+	private JsonObject getCurrentState(Minecraft client) {
+		// make sure that everything's loaded
+		if (client.player == null || client.level == null) {
+			LOGGER.warn("Tried to get state when player or level was null, disabling policy");
+			disablePolicyMode(client);
+			return null;
+		}
+
+		// construct message with standard bits
+		JsonObject message = new JsonObject();
+		message.addProperty("x", client.player.getX());
+		message.addProperty("y", client.player.getY());
+		message.addProperty("z", client.player.getZ());
+		message.addProperty("vx", client.player.getDeltaMovement().x);
+		message.addProperty("vy", client.player.getDeltaMovement().y);
+		message.addProperty("vz", client.player.getDeltaMovement().z);
+		message.addProperty("yaw", client.player.getYRot());
+		message.addProperty("pitch", client.player.getXRot());
+		message.addProperty("onGround", client.player.onGround());
+		message.addProperty("sprinting", client.player.isSprinting());
+		message.addProperty("sneaking", client.player.isCrouching());
+		message.addProperty("height", client.player.getBbHeight());
+
+		// encode blocks as a string
+		StringBuilder blocksEncoded = new StringBuilder(2000);
+		final Vec3i blockGridMin = new Vec3i(-8, -3, -8);
+		final Vec3i blockGridMax = new Vec3i(8+1, 4+1, 8+1); // +1 to cover the block player is standing on
+
+		// use .betweenClosed(), where x moves fastest, then y then z
+		// grid 8 blocks in either direction x/z and down 2 and up 3 blocks
+		for (BlockPos b : BlockPos.betweenClosed(
+				client.player.blockPosition().offset(blockGridMin),
+				client.player.blockPosition().offset(blockGridMax)
+		)) {
+			// based on the blockState, either S=solid, L=lava, A=air
+			BlockState state = client.level.getBlockState(b);
+			if (state.isCollisionShapeFullBlock(client.level, b)) {
+				blocksEncoded.append('S');
+			} else if (state.getFluidState().is(FluidTags.LAVA)) {
+				blocksEncoded.append('L');
+			} else {
+				blocksEncoded.append('A');
+			}
+		}
+
+		// add blocks and related properties for convenience for policy server
+		message.addProperty("blocks", blocksEncoded.toString());
+		message.addProperty("originx", blockGridMin.getX());
+		message.addProperty("originy", blockGridMin.getY());
+		message.addProperty("originz", blockGridMin.getZ());
+		message.addProperty("sizex", blockGridMax.subtract(blockGridMin).getX());
+		message.addProperty("sizey", blockGridMax.subtract(blockGridMin).getY());
+		message.addProperty("sizez", blockGridMax.subtract(blockGridMin).getZ());
+
+		return message;
+	}
+
+	private void policyLoop(Minecraft client) {
+		// GET current state
+		JsonObject stateMessage = getCurrentState(client);
+		if (stateMessage == null) {
+			return;
+		}
+
+		// CONVERT state -> action via policy
+		String actionResponse = doPolicyExchange(client, stateMessage.toString());
+		if (actionResponse == null) {
+			return;
+		}
+
+		// parse and SET action
+		try {
+			JsonObject reply = JsonParser.parseString(actionResponse).getAsJsonObject();
+			this.policyInput.setPolicyInput(new Input(
+					reply.get("forward").getAsBoolean(),
+					reply.get("backward").getAsBoolean(),
+					reply.get("left").getAsBoolean(),
+					reply.get("right").getAsBoolean(),
+					reply.get("jump").getAsBoolean(),
+					reply.get("shift").getAsBoolean(),
+					reply.get("sprint").getAsBoolean()
+			));
+		} catch (JsonParseException e) {
+			// malformed JSON
+			LOGGER.error("Policy server sent malformed action JSON:", e);
+			disablePolicyMode(client);
+		} catch (NullPointerException e) {
+			// likely a missing/malformed field
+			LOGGER.error("Error parsing action JSON fields");
+			disablePolicyMode(client);
+		}
+
+	}
+
 	@Override
 	public void onInitializeClient() {
 		// This entrypoint is suitable for setting up client-specific logic, such as rendering.
@@ -213,42 +311,12 @@ public class RLTraversalClient implements ClientModInitializer {
 
 				// if the input is supposed to be coming from the policy
 				if (policyInput.getPolicyModeEnabled()) {
-					// GET STATE
+					// arbitrary logging
 					if (this.tickCount % 20 == 0) {
 						LOGGER.info("tickCount:{}, pos:{}", this.tickCount, client.player.position());
 					}
 
-					JsonObject message = new JsonObject();
-					message.addProperty("x", client.player.getX());
-					message.addProperty("y", client.player.getY());
-					message.addProperty("z", client.player.getZ());
-					message.addProperty("onGround", client.player.onGround());
-
-					String actionResponse = doPolicyExchange(client, message.toString());
-					if (actionResponse != null) {
-						// parse and set action
-						try {
-							JsonObject reply = JsonParser.parseString(actionResponse).getAsJsonObject();
-							this.policyInput.setPolicyInput(new Input(
-									reply.get("forward").getAsBoolean(),
-									reply.get("backward").getAsBoolean(),
-									reply.get("left").getAsBoolean(),
-									reply.get("right").getAsBoolean(),
-									reply.get("jump").getAsBoolean(),
-									reply.get("shift").getAsBoolean(),
-									reply.get("sprint").getAsBoolean()
-							));
-						} catch (JsonParseException e) {
-							// malformed JSON
-							LOGGER.error("Policy server sent malformed action JSON:", e);
-							disablePolicyMode(client);
-						} catch (NullPointerException e) {
-							// likely a missing/malformed field
-							LOGGER.error("Error parsing action JSON fields");
-							disablePolicyMode(client);
-						}
-					}
-
+					policyLoop(client);
 
 				}
 
@@ -262,4 +330,6 @@ public class RLTraversalClient implements ClientModInitializer {
 		});
 
 	}
+
+
 }
