@@ -15,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.level.block.state.BlockState;
 import org.slf4j.Logger;
@@ -246,6 +247,10 @@ public class RLTraversalClient implements ClientModInitializer {
 					reply.get("shift").getAsBoolean(),
 					reply.get("sprint").getAsBoolean()
 			));
+			client.player.setYRot(client.player.getYRot() + reply.get("turn").getAsFloat());
+			client.player.setXRot(
+					Mth.clamp(client.player.getXRot() + reply.get("look").getAsFloat(), -90, 90)
+			);
 		} catch (JsonParseException e) {
 			// malformed JSON
 			LOGGER.error("Policy server sent malformed action JSON:", e);

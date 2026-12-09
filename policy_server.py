@@ -13,7 +13,7 @@ from env.mc_env import FORWARD_KEYS, STRAFE_KEYS
 HOST, PORT = "127.0.0.1", 4242
 
 
-WAYPOINTS = [(-9, 136, 13), (-9, 137, 19)]
+WAYPOINTS = [(-3.5, 136, 9.5), (-3.5,136,15.5), (-8.5,137,13.5), (-8.5, 137, 19.5)]
 
 IDLE = {"forward": False, "backward": False, "left": False, "right": False,
         "jump": False, "sprint": False, "shift": False, "turn": 0.0, "look": 0.0}
@@ -97,6 +97,7 @@ def serve():
         conn, _ = server.accept()
         print("mod connected")
         reached = 0
+        tickParity = True
         with conn, conn.makefile("rw", encoding="utf-8", newline="\n") as f:
             for line in f:
                 before = reached
@@ -106,10 +107,14 @@ def serve():
                 if reached >= len(WAYPOINTS):
                     reply = IDLE
                 else:
-                    action, _ = model.predict(env._get_obs(), deterministic=True)
+                    if tickParity:
+                        action, _ = model.predict(env._get_obs(), deterministic=True)
+
                     reply = keys(action)
                 f.write(json.dumps(reply) + "\n")
                 f.flush()
+
+                tickParity = not tickParity
         print("mod disconnected")
 
 
