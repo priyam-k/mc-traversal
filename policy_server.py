@@ -26,7 +26,15 @@ while True:
             # convert action to real inputs
 
             # send actions
-            reply = {"forward":True, "jump":False}
+            reply = {
+                "forward": True,
+                "backward": False,
+                "left": False,
+                "right": False,
+                "jump": True,
+                "shift": True,
+                "sprint": False
+            }
             f.write(json.dumps(reply) + "\n")
             f.flush()
 

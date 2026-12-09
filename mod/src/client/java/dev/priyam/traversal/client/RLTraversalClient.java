@@ -1,5 +1,8 @@
 package dev.priyam.traversal.client;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.priyam.traversal.RLTraversal;
 import net.fabricmc.api.ClientModInitializer;
@@ -215,18 +218,35 @@ public class RLTraversalClient implements ClientModInitializer {
 						LOGGER.info("tickCount:{}, pos:{}", this.tickCount, client.player.position());
 					}
 
-					String actionResponse = doPolicyExchange(client, "{\"msg\":\"this is a sample line\"}");
+					JsonObject message = new JsonObject();
+					message.addProperty("x", client.player.getX());
+					message.addProperty("y", client.player.getY());
+					message.addProperty("z", client.player.getZ());
+					message.addProperty("onGround", client.player.onGround());
+
+					String actionResponse = doPolicyExchange(client, message.toString());
 					if (actionResponse != null) {
-						// SET ACTION
-						this.policyInput.setPolicyInput(new Input(
-								true,
-								false,
-								false,
-								client.options.keyRight.isDown(),
-								client.options.keyJump.isDown(),
-								false,
-								true
-						));
+						// parse and set action
+						try {
+							JsonObject reply = JsonParser.parseString(actionResponse).getAsJsonObject();
+							this.policyInput.setPolicyInput(new Input(
+									reply.get("forward").getAsBoolean(),
+									reply.get("backward").getAsBoolean(),
+									reply.get("left").getAsBoolean(),
+									reply.get("right").getAsBoolean(),
+									reply.get("jump").getAsBoolean(),
+									reply.get("shift").getAsBoolean(),
+									reply.get("sprint").getAsBoolean()
+							));
+						} catch (JsonParseException e) {
+							// malformed JSON
+							LOGGER.error("Policy server sent malformed action JSON:", e);
+							disablePolicyMode(client);
+						} catch (NullPointerException e) {
+							// likely a missing/malformed field
+							LOGGER.error("Error parsing action JSON fields");
+							disablePolicyMode(client);
+						}
 					}
 
 
@@ -234,6 +254,7 @@ public class RLTraversalClient implements ClientModInitializer {
 
 				// increment tick-count (only if player exists and client not paused)
 				// so that we only count ticks when game advances
+				// (this includes the death screen btw!!!)
 				this.tickCount++;
 
 			}
