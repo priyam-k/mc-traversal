@@ -41,10 +41,18 @@ SNEAKING follows the game's own code (checked against the 26.3 client):
   - The player stays crouched after the key is released for as long as there
     is no room to stand.
 
+SPRINT AND WALLS follow the game's own code too (26.3 client,
+LocalPlayer.isHorizontalCollisionMinor and shouldStopRunSprinting): running
+into a block stops a sprint on the next tick, unless the hit was a glancing
+one. A hit is glancing ("minor") when the way the player actually moved that
+tick, after being stopped on one axis, is within 8 degrees of the way the
+movement keys point. Sliding along a wall while holding into it only
+slightly keeps the sprint; so does clipping a corner. minor_collision=False
+gives the older rule here, where any contact stopped it.
+
 Left out or simplified: hunger, fall damage, status effects, slabs
-and stairs (so no step-up), non-default block slipperiness, the game's
-sine lookup table, and the 8-degree "minor collision" rule (here any wall
-contact stops a sprint). Lava ends the episode instead of doing damage.
+and stairs (so no step-up), non-default block slipperiness and the game's
+sine lookup table. Lava ends the episode instead of doing damage.
 """
 
 from __future__ import annotations
@@ -84,6 +92,7 @@ SNEAK_INPUT = 0.3              # movement keys count this much while sneaking
 EDGE_STEP = 0.05               # a sneaking move is cut back in steps of this size
 STEP_HEIGHT = 0.6              # ground this close below the feet counts as "an edge to stay on"
 MOMENTUM_CUTOFF = 0.003        # smaller speeds are set to zero
+MINOR_COLLISION = 0.13962634   # radians (8 degrees): a wall hit at less than this off the keys' direction keeps a sprint
 RESTING_VY = -GRAVITY * DRAG_Y  # vertical speed of a player standing still
 EPS = 1e-6
 
@@ -118,6 +127,7 @@ class MinecraftEnv(gym.Env):
         gamma=0.99,
         step_penalty=None,
         lava="shown",
+        minor_collision=True,
         render_mode=None,
         task_kwargs=None,
     ):
@@ -155,6 +165,10 @@ class MinecraftEnv(gym.Env):
         step_penalty  cost of each decision, instead of the task's own (0.01).
                       Halve it along with action_repeat to keep the cost of
                       a second the same.
+        minor_collision  True: a glancing wall hit does not stop a sprint, as in
+                      the game (see SPRINT AND WALLS above). False: any wall
+                      hit does, which is what policies trained before this
+                      option existed learned on.
         lava          how the block grid shows lava.
                       "shown": as -1, in the same cells that hold 1 for solid.
                       "hidden": as air. Lava only ever lies on the world's
@@ -196,6 +210,7 @@ class MinecraftEnv(gym.Env):
         self.shaping = shaping
         self.gamma = gamma
         self.lava = lava
+        self.minor_collision = minor_collision
         self.render_mode = render_mode
         self.task = make_task(task, **(task_kwargs or {}))
         self.step_penalty = self.task.step_penalty if step_penalty is None else step_penalty
@@ -234,7 +249,7 @@ class MinecraftEnv(gym.Env):
         self.sneaking = False           # crouched; follows the sneak key one tick late
         self.height = PLAYER_HEIGHT     # 1.8 standing, 1.5 crouched
         self.fall_distance = 0.0        # blocks fallen since last on the ground
-        self.hit_wall = False           # ran into a block sideways last tick
+        self.hit_wall = False           # ran into a block sideways last tick, squarely enough to stop a sprint
         self.jump_delay = 0
         self.dead = False
         self.goal = (0, 0, 0)           # block the task is about
@@ -436,7 +451,7 @@ class MinecraftEnv(gym.Env):
             dx, dz = self._back_off_from_edge(dx, dz)
 
         # Move: up/down first, then the larger of the two sideways moves
-        y_before = self.pos[1]
+        x_before, y_before, z_before = self.pos
         self.on_ground = False
         self._move(1, v[1])
         if abs(dx) < abs(dz):
@@ -446,6 +461,14 @@ class MinecraftEnv(gym.Env):
             hit_x = self._move(0, dx)
             hit_z = self._move(2, dz)
         self.hit_wall = hit_x or hit_z
+        if self.hit_wall and self.minor_collision:
+            # The game's test: the angle between where the keys point and where the player went
+            key_x, key_z = strafe * c - forward * s, forward * c + strafe * s
+            went_x, went_z = self.pos[0] - x_before, self.pos[2] - z_before
+            keys, went = key_x * key_x + key_z * key_z, went_x * went_x + went_z * went_z
+            if keys >= 1e-5 and went >= 1e-5:
+                cosine = (key_x * went_x + key_z * went_z) / math.sqrt(keys * went)
+                self.hit_wall = math.acos(max(-1.0, min(1.0, cosine))) >= MINOR_COLLISION
         if self.on_ground:
             self.fall_distance = 0.0
         elif self.pos[1] < y_before:

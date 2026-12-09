@@ -117,6 +117,33 @@ def test_sprint_rules():
     assert not env.sprinting and env.pos[2] < 5.71            # running into a wall stops it
 
 
+def test_glancing_wall_hit_keeps_sprint():
+    # The game's "minor collision": a sprint survives a wall hit when the player ends up moving within
+    # 8 degrees of where its keys point. A wall runs along +Z on the player's +X side.
+    def wall(env):
+        env.fill(5, 6, 1, 4, 0, 16, STONE)
+
+    def slide(degrees, **options):
+        env = make(wall, **options)
+        for _ in range(degrees // 10):
+            env.step(act(env, turn=-10.0))                    # turn left, toward the wall
+        for _ in range(degrees % 10):
+            env.step(act(env, turn=-1.0))
+        for tick in range(40):
+            env.step(act(env, forward=1, sprint=tick < 3))    # sprint started, then only W held
+        assert abs(env.pos[0] - 4.7) < 1e-3 and env.pos[2] > 6, env.pos     # against the wall, sliding along it
+        return env.sprinting
+
+    assert slide(5)                                           # 5 degrees into the wall: still sprinting
+    assert not slide(20)                                      # 20 degrees: the wall stops it
+    assert not slide(5, minor_collision=False)                # the older rule: any contact stops it
+    # head-on, the player does not move at all, and that is never a glancing hit
+    env = make(lambda env: env.fill(0, 16, 1, 3, 6, 7, STONE))
+    for _ in range(40):
+        env.step(act(env, forward=1, sprint=True))
+    assert not env.sprinting
+
+
 def ledge(env):
     """Remove the floor from z = 8 on, leaving a drop out of the world."""
     env.fill(0, env.size[0], 0, 1, 8, env.size[2], AIR)
