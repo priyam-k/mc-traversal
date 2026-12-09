@@ -12,8 +12,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.player.Input;
 import org.slf4j.Logger;
 
-import java.io.IOException;
+import java.io.*;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 
 
 public class RLTraversalClient implements ClientModInitializer {
@@ -24,9 +26,11 @@ public class RLTraversalClient implements ClientModInitializer {
 	private KeyMapping toggleInput;
 	private int savedSprintWindow = 7;
 
-	private Socket policySocket;
 	private static final String SOCKET_IP = "127.0.0.1";
 	private static final int SOCKET_PORT = 4242;
+	private Socket policySocket;
+	private BufferedReader policyIn;
+	private BufferedWriter policyOut;
 
 	/**
 	 * Enable policy mode, including connecting to the policySocket and disabling double-tap sprint
@@ -47,11 +51,32 @@ public class RLTraversalClient implements ClientModInitializer {
 		// connect to policy socket
 		try {
 			this.policySocket = new Socket(SOCKET_IP, SOCKET_PORT);
+			this.policySocket.setSoTimeout(200);
+			this.policyIn = new BufferedReader(
+					new InputStreamReader(this.policySocket.getInputStream(), StandardCharsets.UTF_8)
+			);
+			this.policyOut = new BufferedWriter(
+					new OutputStreamWriter(this.policySocket.getOutputStream(), StandardCharsets.UTF_8)
+			);
         } catch (IOException e) {
 			// return false if connection failed
             LOGGER.warn("Failed to open new socket when enabling policy mode: {}", e.getMessage());
+
+			// close policySocket if it opened, but the BufferedReader/Writer steps failed
+			if (this.policySocket != null) {
+				try {
+					this.policySocket.close();
+				} catch (IOException ex) {
+					// have to try/catch socket.close()...
+				}
+			}
+
+			this.policySocket = null;
+			this.policyIn = null;
+			this.policyOut = null;
 			return false;
         }
+
 
 		// enable policy mode
 		policyInput.setPolicyModeEnabled(true);
@@ -84,6 +109,8 @@ public class RLTraversalClient implements ClientModInitializer {
 				LOGGER.error("Failed to close non-null socket when disabling policy mode", e);
 			} finally {
                 this.policySocket = null;
+				this.policyIn = null;
+				this.policyOut = null;
             }
 		} else {
 			LOGGER.info("Strangely, policySocket was already null when attempting to disable policy mode");
@@ -98,6 +125,37 @@ public class RLTraversalClient implements ClientModInitializer {
 		LOGGER.info("Disabled policy mode and closed socket!");
 	}
 
+	private String doPolicyExchange(Minecraft client, String message) {
+		// send/receive state/action to/from policy server
+		try {
+			// send state
+			this.policyOut.write(message);
+			this.policyOut.write("\n");
+			this.policyOut.flush();
+
+			// receive action
+			String response = this.policyIn.readLine();
+
+			if (response == null) {	// python closed the server connection
+				LOGGER.info("Server connection closed, disabling policy mode");
+				disablePolicyMode(client);
+				return null;
+			} else {
+				return response;
+			}
+		} catch (SocketTimeoutException e) {
+			// socket (python) too slow
+			LOGGER.error("Policy server replied too slow, disabling: {}", e.getMessage());
+			disablePolicyMode(client);
+			return null;
+		} catch (IOException e) {
+			// general IO error
+			LOGGER.error("Error trying to read/write to policyOut, disabling policy mode", e);
+			disablePolicyMode(client);
+			return null;
+		}
+	}
+
 	@Override
 	public void onInitializeClient() {
 		// This entrypoint is suitable for setting up client-specific logic, such as rendering.
@@ -107,9 +165,9 @@ public class RLTraversalClient implements ClientModInitializer {
 				new KeyMapping("Toggle RL policy input", InputConstants.KEY_P, KeyMapping.Category.MISC)
 		);
 
-		ClientPlayConnectionEvents.DISCONNECT.register((listener, client) -> {
-			disablePolicyMode(client);
-		});
+		ClientPlayConnectionEvents.DISCONNECT.register(
+				(listener, client) -> disablePolicyMode(client)
+		);
 
 		ClientLifecycleEvents.CLIENT_STOPPING.register(this::disablePolicyMode);
 
@@ -131,8 +189,9 @@ public class RLTraversalClient implements ClientModInitializer {
 
 					if (!enablePolicyMode(client)) {
 //						LOGGER.error("Failed to connect to policySocket and enable policy mode");
-						// give player warning here
-						
+						// TODO give player warning here
+						LOGGER.info("this is a message that is sent to the player that policySocket connect failed");
+
 					}
 				}
 			}
@@ -142,7 +201,7 @@ public class RLTraversalClient implements ClientModInitializer {
 			if (client.player != null && !client.isPaused()) {
 
 				// if current ClientInput is not our PolicyInput, replace it
-				// (by default its a ClientInput, then initialized to KeyboardInput,
+				// (by default it's a ClientInput, then initialized to KeyboardInput,
 				// 		we want to replace with our own)
 				if (client.player.input != this.policyInput) {
 					client.player.input = this.policyInput;
@@ -156,19 +215,21 @@ public class RLTraversalClient implements ClientModInitializer {
 						LOGGER.info("tickCount:{}, pos:{}", this.tickCount, client.player.position());
 					}
 
-					// do policy stuff
-					// state -> action
+					String actionResponse = doPolicyExchange(client, "{\"msg\":\"this is a sample line\"}");
+					if (actionResponse != null) {
+						// SET ACTION
+						this.policyInput.setPolicyInput(new Input(
+								true,
+								false,
+								false,
+								client.options.keyRight.isDown(),
+								client.options.keyJump.isDown(),
+								false,
+								true
+						));
+					}
 
-					// SET ACTION
-					this.policyInput.setPolicyInput(new Input(
-							true,
-							false,
-							false,
-							client.options.keyRight.isDown(),
-							client.options.keyJump.isDown(),
-							false,
-							true
-					));
+
 				}
 
 				// increment tick-count (only if player exists and client not paused)
