@@ -189,7 +189,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		// encode blocks as a string
 		StringBuilder blocksEncoded = new StringBuilder(2000);
 		final Vec3i blockGridMin = new Vec3i(-8, -3, -8);
-		final Vec3i blockGridMax = new Vec3i(8+1, 4+1, 8+1); // +1 to cover the block player is standing on
+		final Vec3i blockGridMax = new Vec3i(8, 4, 8);
 
 		// use .betweenClosed(), where x moves fastest, then y then z
 		// grid 8 blocks in either direction x/z and down 2 and up 3 blocks
@@ -213,9 +213,10 @@ public class RLTraversalClient implements ClientModInitializer {
 		message.addProperty("originx", blockGridMin.getX());
 		message.addProperty("originy", blockGridMin.getY());
 		message.addProperty("originz", blockGridMin.getZ());
-		message.addProperty("sizex", blockGridMax.subtract(blockGridMin).getX());
-		message.addProperty("sizey", blockGridMax.subtract(blockGridMin).getY());
-		message.addProperty("sizez", blockGridMax.subtract(blockGridMin).getZ());
+		// +1 for sizing for inclusive range
+		message.addProperty("sizex", blockGridMax.subtract(blockGridMin).getX()+1);
+		message.addProperty("sizey", blockGridMax.subtract(blockGridMin).getY()+1);
+		message.addProperty("sizez", blockGridMax.subtract(blockGridMin).getZ()+1);
 
 		return message;
 	}
@@ -253,7 +254,10 @@ public class RLTraversalClient implements ClientModInitializer {
 			// likely a missing/malformed field
 			LOGGER.error("Error parsing action JSON fields");
 			disablePolicyMode(client);
-		}
+		} catch (Exception e) {
+            LOGGER.error("Error when trying to parse received action: ", e);
+			disablePolicyMode(client);
+        }
 
 	}
 
