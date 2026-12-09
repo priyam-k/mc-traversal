@@ -14,24 +14,34 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
+import net.minecraft.gizmos.GizmoStyle;
+import net.minecraft.gizmos.Gizmos;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 
 import java.io.*;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 
 
 public class RLTraversalClient implements ClientModInitializer {
 
 	public static final Logger LOGGER = RLTraversal.LOGGER;
+	private static final KeyMapping.Category policyKeyCategory = KeyMapping.Category.register(RLTraversal.id("policy"));
+	private static final KeyMapping.Category waypointKeyCategory = KeyMapping.Category.register(RLTraversal.id("waypoints"));
+
 	private long tickCount = 0;
 	private PolicyInput policyInput = null;
-	private KeyMapping toggleInput;
+	private KeyMapping toggleInputKey;
 
 	private int savedSprintWindow = 7;
 	private boolean smoothPrevRot = false;
@@ -43,6 +53,12 @@ public class RLTraversalClient implements ClientModInitializer {
 	private Socket policySocket;
 	private BufferedReader policyIn;
 	private BufferedWriter policyOut;
+
+	private ArrayList<BlockPos> waypoints = new ArrayList<>();
+	private int waypointStatus = 0;
+	private KeyMapping addWaypointKey;
+	private KeyMapping removeWaypointKey;
+
 
 	/**
 	 * Enable policy mode, including connecting to the policySocket and disabling double-tap sprint
@@ -137,7 +153,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		LOGGER.info("Disabled policy mode and closed socket!");
 	}
 
-	private String doPolicyExchange(Minecraft client, String message) {
+	private @Nullable String doPolicyExchange(Minecraft client, String message) {
 		// send/receive state/action to/from policy server
 		try {
 			// send state
@@ -168,7 +184,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		}
 	}
 
-	private JsonObject getCurrentState(Minecraft client) {
+	private @Nullable JsonObject getCurrentState(Minecraft client) {
 		// make sure that everything's loaded
 		if (client.player == null || client.level == null) {
 			LOGGER.warn("Tried to get state when player or level was null, disabling policy");
@@ -278,14 +294,69 @@ public class RLTraversalClient implements ClientModInitializer {
 
 	}
 
+	private void renderWaypoints(Minecraft client) {
+		LOGGER.info("rendering waypoints: {}", waypoints.size());
+		for (int i = 0; i < waypoints.size(); i++) {
+			GizmoStyle style = GizmoStyle.stroke(ARGB.color(255,255,255));
+			if (i < waypointStatus) { // already completed
+				style = GizmoStyle.stroke(ARGB.color(0, 255, 0));
+			} else if (i == waypoints.size()-1) { // goal
+				style = GizmoStyle.stroke(ARGB.color(252, 3, 236));
+			} else if (i == waypointStatus) { // next target
+				style = GizmoStyle.stroke(ARGB.color(252,186,3));
+			} else if (i == waypointStatus+1) { // n+1 target
+				style = GizmoStyle.stroke(ARGB.color(0,0,255));
+			}
+			Gizmos.cuboid(waypoints.get(i), style);
+			Gizmos.billboardTextOverBlock(
+					String.format("%d", i),
+					waypoints.get(i),
+					2,
+					-1,
+					1
+			);
+		}
+	}
+
+	private boolean addWaypoint(BlockPos pos) {
+		// don't add waypoint if waypoint already exists
+		if (waypoints.contains(pos)) {
+			LOGGER.info("Tried to add waypoint but waypoint already exists here: {}", pos);
+			return false;
+		}
+		waypoints.add(pos);
+		return true;
+	}
+
+	private boolean removeWaypoint(BlockPos pos) {
+		// try to remove waypoint
+		if (waypoints.remove(pos)) {
+			return true;
+		} else {
+			LOGGER.info("Tried to remove waypoint but none exists here: {}", pos);
+			return false;
+		}
+	}
+
+
 	@Override
 	public void onInitializeClient() {
 		// This entrypoint is suitable for setting up client-specific logic, such as rendering.
 		LOGGER.info("Hello fabric from client!");
 
-		toggleInput = KeyMappingHelper.registerKeyMapping(
-				new KeyMapping("Toggle RL policy input", InputConstants.KEY_P, KeyMapping.Category.MISC)
+		// register keybinds stuff
+		toggleInputKey = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Toggle RL policy input", InputConstants.KEY_P, policyKeyCategory)
 		);
+		addWaypointKey = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Add policy waypoint", InputConstants.KEY_LBRACKET, waypointKeyCategory)
+		);
+		removeWaypointKey = KeyMappingHelper.registerKeyMapping(
+			new KeyMapping("Remove policy waypoint", InputConstants.KEY_RBRACKET, waypointKeyCategory)
+		);
+
+
+		// event handler/listeners
 
 		ClientPlayConnectionEvents.DISCONNECT.register(
 				(listener, client) -> disablePolicyMode(client)
@@ -301,21 +372,49 @@ public class RLTraversalClient implements ClientModInitializer {
 				this.policyInput = new PolicyInput(client.options, Input.EMPTY, false);
 			}
 
+			// HANDLE KEY PRESSES
+
 			// toggle policy on/off
-			while (toggleInput.consumeClick()) {
+			while (toggleInputKey.consumeClick()) {
 				if (policyInput.getPolicyModeEnabled()) {
 					// falling edge -- turning off policy
 					disablePolicyMode(client);
 				} else {
 					// rising edge -- turning on policy
-
 					if (!enablePolicyMode(client)) {
 //						LOGGER.error("Failed to connect to policySocket and enable policy mode");
 						// TODO give player warning here
 						LOGGER.info("this is a message that is sent to the player that policySocket connect failed");
-
 					}
 				}
+			}
+
+			// add waypoint
+			while (addWaypointKey.consumeClick()) {
+				if (client.hitResult instanceof BlockHitResult b) {
+					if (addWaypoint(b.getBlockPos())) {
+						LOGGER.info("Added waypoint at {}", b.getBlockPos());
+					} else {
+						LOGGER.info("Failed to add waypoint at {}", b.getBlockPos());
+					}
+				}
+			}
+
+			// remove waypoint
+			while (removeWaypointKey.consumeClick()) {
+				if (client.hitResult instanceof BlockHitResult b) {
+					if (removeWaypoint(b.getBlockPos())) {
+						LOGGER.info("Removed waypoint at {}", b.getBlockPos());
+					} else {
+						LOGGER.info("Failed to remove waypoint at {}", b.getBlockPos());
+					}
+				}
+			}
+
+
+			// render waypoints only if the level is generated
+			if (client.level != null) {
+				renderWaypoints(client);
 			}
 
 			// null check to wait until player is generated

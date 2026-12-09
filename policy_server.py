@@ -13,7 +13,7 @@ from env.mc_env import FORWARD_KEYS, STRAFE_KEYS
 HOST, PORT = "127.0.0.1", 4242
 
 
-WAYPOINTS = [(-3.5, 136, 9.5), (-3.5,136,15.5), (-8.5,137,13.5), (-8.5, 137, 19.5)]
+WAYPOINTS = [(-3.5, 136, 9.5), (-3.5,136,19.5), (-8.5, 137, 19.5)]
 
 IDLE = {"forward": False, "backward": False, "left": False, "right": False,
         "jump": False, "sprint": False, "shift": False, "turn": 0.0, "look": 0.0}
