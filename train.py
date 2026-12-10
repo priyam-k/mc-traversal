@@ -26,6 +26,10 @@ parser.add_argument("--name", type=str, default=None)
 parser.add_argument("--init", type=str, default=None,
                     help="start from the saved model of this run (a warm start, or to carry on "
                          "training) instead of a new one; its environment options are reused")
+parser.add_argument("--device", default="cpu",
+                    help="where the network is run and updated: cpu, cuda, cuda:1. The worlds are always stepped on "
+                         "the CPU. Worth it where gradient steps are slow on the CPU (7 times slower on an AVX2 "
+                         "core than on an M-series one); on a Mac it is not")
 # experiment options
 parser.add_argument("--grid-frame", choices=["agent", "world"], default="agent",
                     help="block grid turned to face the way the agent faces, or fixed to the world axes")
@@ -130,7 +134,7 @@ if __name__ == "__main__":      # worker processes import this file too, and mus
 
     sizes = {"n_steps": 16_384 // args.envs, "batch_size": args.batch_size}
     if args.init:
-        model = PPO.load(f"runs/{args.init}/model", env=env, device="cpu", verbose=1, **sizes,
+        model = PPO.load(f"runs/{args.init}/model", env=env, device=args.device, verbose=1, **sizes,
                          ent_coef=args.ent_coef, clip_range=args.clip_range, gamma=args.gamma,
                          learning_rate=args.lr, target_kl=args.target_kl)
         model.set_random_seed(args.seed)
@@ -138,7 +142,7 @@ if __name__ == "__main__":      # worker processes import this file too, and mus
             model.policy.action_net.weight.data *= args.sharpen
             model.policy.action_net.bias.data *= args.sharpen
     else:
-        model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device="cpu", ent_coef=args.ent_coef,
+        model = PPO("MlpPolicy", env, seed=args.seed, verbose=1, device=args.device, ent_coef=args.ent_coef,
                     clip_range=args.clip_range, gamma=args.gamma, learning_rate=args.lr, target_kl=args.target_kl, **sizes)
 
     callback = None

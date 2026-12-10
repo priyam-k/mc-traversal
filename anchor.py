@@ -89,7 +89,7 @@ class ReplayAnchor(BaseCallback):
                 if terminated or truncated:
                     obs[i], _ = env.reset(seed=int(self.rng.integers(2**31)))
                     group[i] = course_group(env)
-        self.obs = torch.as_tensor(np.concatenate(seen).astype(np.float32))
+        self.obs = torch.as_tensor(np.concatenate(seen).astype(np.float32), device=self.model.device)
         with torch.no_grad():
             self.wanted = self._logits(self.obs)
         names = sorted(set(groups))
