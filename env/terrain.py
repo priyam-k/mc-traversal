@@ -230,19 +230,6 @@ class TerrainTask(Task):
         env.waypoints = [(xyz[i][0] + 0.5, float(xyz[i][1]), xyz[i][2] + 0.5) for i in self.routes.target(self.at) or [self.at]]
         env.waypoint_index = 0
 
-    def _standing(self, env):
-        """The cell the player stands on: the one under its middle, or the nearest one its feet reach over."""
-        x, y, z = env.pos[0], round(env.pos[1]), env.pos[2]
-        best = None
-        for cx in {math.floor(x), math.floor(x - 0.3), math.floor(x + 0.3)}:
-            for cz in {math.floor(z), math.floor(z - 0.3), math.floor(z + 0.3)}:
-                cell = self.ground.at(cx, y, cz)
-                if cell is not None:
-                    d = abs(cx + 0.5 - x) + abs(cz + 0.5 - z)
-                    if best is None or d < best[0]:
-                        best = (d, cell)
-        return None if best is None else best[1]
-
     def update(self, env):
         if not env.on_ground or self.done:
             return
@@ -250,7 +237,7 @@ class TerrainTask(Task):
         if abs(env.pos[1] - gy) < 1e-6 and math.hypot(env.pos[0] - gx - 0.5, env.pos[2] - gz - 0.5) < self.reach:
             self.done = True
             return
-        here = self._standing(env)
+        here = self.ground.under(*env.pos)
         if here is None or here == self.at:
             return
         cost = self.routes.cost

@@ -13,7 +13,7 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
-from .pathfind import KINDS, SIGHT, Ground
+from .pathfind import KINDS, SIGHT, Ground, plan
 from .tasks import CORNER, TASKS, ChainTask, Task, jump_between
 from .terrain import STYLES, make_terrain
 
@@ -1551,6 +1551,25 @@ def test_pathfind_routes():
     # a pit 5 deep has no way out
     pit = _ground({(5, 5): 0}, default=5)
     assert pit.to(2, 6, 2).cost[pit.at(5, 1, 5)] == math.inf
+
+
+def test_plan():
+    # the game's side: a box of blocks around the player, and a goal that may be outside it
+    blocks = np.zeros((17, 8, 17), dtype=np.int8)
+    blocks[:, :3] = STONE                                   # ground with its top at y = 2: feet at 3
+    blocks[10, 3:6, :14] = STONE                            # a wall 3 high across most of the box
+    # goal inside the box, behind the wall: round its end, and the last waypoint is the goal
+    points, arrives = plan(blocks, (3.5, 3.0, 3.5), (14.5, 3.0, 3.5))
+    assert arrives and points[-1] == (14.5, 3.0, 3.5) and any(z > 14 for _, _, z in points)
+    # goal far outside: to the cell of the box nearest it, and not "there"
+    points, arrives = plan(blocks, (3.5, 3.0, 3.5), (60.5, 3.0, 3.5))
+    assert not arrives and points[-1] == (16.5, 3.0, 3.5)
+    # in mid-air there is no plan; standing over an edge counts as standing on the block
+    assert plan(blocks, (3.5, 3.4, 3.5), (14.5, 3.0, 3.5)) == ([], False)
+    blocks[4:, :3, :] = AIR
+    blocks[4:, 0, :] = STONE
+    points, _ = plan(blocks, (4.2, 3.0, 3.5), (3.5, 3.0, 9.5))
+    assert points[-1] == (3.5, 3.0, 9.5)
 
 
 def test_fall_damage():

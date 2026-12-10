@@ -225,6 +225,43 @@ class Ground:
     def to(self, x, y, z):
         return Routes(self, self.at(x, y, z))
 
+    def under(self, x, y, z):
+        """The cell a player with its feet at the point (x, y, z) stands on: the
+        one under its middle, or the nearest one its feet reach over. None if
+        it stands on nothing (in the air, or not on a level)."""
+        level, best = round(y), None
+        if abs(y - level) > 1e-3:
+            return None
+        for cx in {math.floor(x), math.floor(x - 0.3), math.floor(x + 0.3)}:
+            for cz in {math.floor(z), math.floor(z - 0.3), math.floor(z + 0.3)}:
+                cell = self.at(cx, level, cz)
+                if cell is not None:
+                    d = abs(cx + 0.5 - x) + abs(cz + 0.5 - z)
+                    if best is None or d < best[0]:
+                        best = (d, cell)
+        return None if best is None else best[1]
+
+    def nearest(self, start, point):
+        """Of the cells that can be reached from cell `start`, the one nearest
+        the point (x, y, z). For a goal that is not a cell of this world: too
+        far away to be in the blocks, or in mid-air."""
+        if not hasattr(self, "_out"):
+            self._out = [[] for _ in self.xyz]
+            for j, moves in enumerate(self.into):
+                for i, cost, _ in moves:
+                    self._out[i].append((j, cost))
+        cost, heap = {start: 0.0}, [(0.0, start)]
+        while heap:
+            d, i = heapq.heappop(heap)
+            if d > cost[i]:
+                continue
+            for j, c in self._out[i]:
+                if d + c < cost.get(j, math.inf):
+                    cost[j] = d + c
+                    heapq.heappush(heap, (d + c, j))
+        px, py, pz = point
+        return min(cost, key=lambda i: (math.dist((self.xyz[i][0] + 0.5, self.xyz[i][1], self.xyz[i][2] + 0.5), (px, py, pz)), cost[i]))
+
 
 class Routes:
     """The cheapest route to one goal cell from every cell that has one.
@@ -293,3 +330,30 @@ class Routes:
             i = int(self.next[i])
             cells.append(i)
         return cells, kinds
+
+
+
+def plan(blocks, feet, goal):
+    """Waypoints for a player in a block array, from the blocks alone. For
+    playing in the game, where the blocks are the box around the player.
+
+    blocks   the block array, as MinecraftEnv.blocks
+    feet     where the player's feet are, (x, y, z) in the array's coordinates
+    goal     the point to get to, in the same coordinates. It may lie outside
+             the array: the route then goes to the reachable cell nearest it.
+
+    Returns (waypoints, arrives): the points to head for in order, each the
+    middle of a cell at the height of the feet, as MinecraftEnv.waypoints
+    takes them; and whether the last of them is the goal itself, not just the
+    nearest the blocks allow. The list is empty when the player is not
+    standing on anything (keep the last plan until it lands) or stands on the
+    cell the route ends at."""
+    ground = Ground(blocks)
+    start = ground.under(*feet)
+    if start is None:
+        return [], False
+    end = ground.nearest(start, goal)
+    x, y, z = ground.xyz[end]
+    arrives = math.dist((x + 0.5, y, z + 0.5), goal) < 1.0
+    points = [ground.xyz[i] for i in Routes(ground, end).target(start)]
+    return [(x + 0.5, float(y), z + 0.5) for x, y, z in points], arrives
