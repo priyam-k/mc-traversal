@@ -13,7 +13,7 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
-from .tasks import CORNER, TASKS, Task, jump_between
+from .tasks import CORNER, TASKS, ChainTask, Task, jump_between
 
 
 class FlatTask(Task):
@@ -1442,6 +1442,27 @@ def test_lava_hidden_and_channel():
             action = shown.action_space.sample()
             a, b, c = (env.step(action)[0] for env in (shown, hidden, channel))
     assert seen > 0
+
+
+def test_neo_shapes():
+    # run-up, landing and waypoint drawn per neo; the default courses are untouched by the new options
+    task = ChainTask(jumps=1, neo=1.0, neo_len=(1, 2, 3), neo_run=(1, 2, 3, 4), neo_land=(1, 2, 3, 4), neo_spot="any")
+    env = MinecraftEnv(task=task)
+    seen = set()
+    for seed in range(300):
+        env.reset(seed=seed)
+        (px0, px1, pz0, pz1, y), (wx0, wx1, wz0, wz1, _), (lx0, lx1, lz0, lz1, _) = task.pads[0], task.walls[0], task.pads[1]
+        dx, dz = task.ways[0]
+        run = (wx0 - px1 - 1 if dx > 0 else px0 - wx1 - 1) if dx else (wz0 - pz1 - 1 if dz > 0 else pz0 - wz1 - 1)
+        land = max(lx1 - lx0, lz1 - lz0) + 1
+        seen.add((run, land))
+        wx, wy, wz = env.waypoints[0]
+        assert wx % 1 == 0.5 and wz % 1 == 0.5 and lx0 <= wx <= lx1 + 1 and lz0 <= wz <= lz1 + 1 and wy == y + 1
+        assert env.get_block(*env.goal) == DIAMOND
+    assert seen == {(r, l) for r in (1, 2, 3, 4) for l in (1, 2, 3, 4)}, seen
+    a, b = MinecraftEnv(task="neo3only"), MinecraftEnv(task=ChainTask(jumps=1, neo=1.0, neo_len=(3,), wall_margin=6, neo_run=(4,), neo_land=(4,)))
+    for seed in range(20):
+        assert np.array_equal(a.reset(seed=seed)[0], b.reset(seed=seed)[0])
 
 
 def test_wall_margin():

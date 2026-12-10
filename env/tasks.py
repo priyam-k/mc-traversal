@@ -426,6 +426,14 @@ class ChainTask(Task):
                than two left out in a row)
     neo        chance that a link is a neo instead of a jump
     neo_len    wall lengths a neo is drawn from, in blocks of path covered
+    neo_run    lengths the run-up is drawn from: path blocks between the platform and
+               the wall (default: 4 only). With 1, the wall stands one block from the
+               platform, and the way round it can start on the platform itself.
+    neo_land   lengths the landing strip is drawn from (default: 4 only)
+    neo_spot   where on the landing the waypoint is. "middle": the middle of the strip
+               (with 4 blocks, the line between the second and third). "any": the
+               middle of one of its blocks, drawn at random, as a planner that names
+               blocks would give it.
     diag       chance that a jump is diagonal: the next platform is off to one
                side with no overlap, so the player jumps corner to corner
                (see jump_between for how far)
@@ -473,13 +481,17 @@ class ChainTask(Task):
     STACK_HEIGHT = 2    # blocks stacked on the block beside a take-off (see `stack`)
 
     def __init__(self, jumps=(3, 6), sizes=(1, 2), gap_up=2, gap_flat=3, gap_down=3, turns=True, skip=0.0,
-                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, dneo=0.0, touch_distance=1.3, wall_margin=0):
+                 neo=0.0, neo_len=(1, 2), diag=0.0, stack=0.0, dneo=0.0, touch_distance=1.3, wall_margin=0,
+                 neo_run=None, neo_land=None, neo_spot="middle"):
         self.jumps = (jumps, jumps) if isinstance(jumps, int) else tuple(jumps)
         self.sizes = tuple(sizes)
         self.max_gap = {1: gap_up, 0: gap_flat, -1: gap_down}
         self.turns, self.skip = turns, skip
         self.neo, self.neo_len, self.diag, self.stack, self.dneo = neo, tuple(neo_len), diag, stack, dneo
         self.touch_distance, self.wall_margin = touch_distance, wall_margin
+        self.neo_run = tuple(neo_run) if neo_run else (self.RUNWAY,)
+        self.neo_land = tuple(neo_land) if neo_land else (self.RUNWAY,)
+        self.neo_spot = neo_spot
 
     def _layout(self, env, rng):
         """Pick the course. Boxes are (x0, x1, z0, z1, y), ends included, y the
@@ -513,7 +525,7 @@ class ChainTask(Task):
             if self.turns and k > 1 and rng.random() < 0.5:
                 d = [(d[1], d[0]), (-d[1], -d[0])][int(rng.integers(2))]   # turn left or right
             last = k == jumps
-            stack = None
+            stack, run = None, None
             px0, px1, pz0, pz1, _ = pads[-1]
             along = (px0, px1) if d[0] else (pz0, pz1)       # previous extent along the way we are going
             across = (pz0, pz1) if d[0] else (px0, px1)      # and sideways to it
@@ -546,15 +558,18 @@ class ChainTask(Task):
                 # A path joined straight onto the previous platform: run-up, wall, landing
                 n = self.neo_len[int(rng.integers(len(self.neo_len)))]
                 c = across[0] + int(rng.integers(across[1] - across[0] + 1))
-                count = self.RUNWAY + n + self.RUNWAY + (1 if last else 0)      # the diamond gets its own block
+                # a length is only drawn when there is a choice, so courses with the one default length stay as they were
+                run = self.neo_run[int(rng.integers(len(self.neo_run)))] if len(self.neo_run) > 1 else self.neo_run[0]
+                land = self.neo_land[int(rng.integers(len(self.neo_land)))] if len(self.neo_land) > 1 else self.neo_land[0]
+                count = run + n + land + (1 if last else 0)                     # the diamond gets its own block
                 cells = [along[1] + 1 + i if forward else along[0] - 1 - i for i in range(count)]
 
                 def span(part):
                     return (min(part), max(part), c, c, y) if d[0] else (c, c, min(part), max(part), y)
 
                 ground = span(cells)
-                wall = span(cells[self.RUNWAY:self.RUNWAY + n])
-                pad = span(cells[self.RUNWAY + n:2 * self.RUNWAY + n])
+                wall = span(cells[run:run + n])
+                pad = span(cells[run + n:run + n + land])
                 diamond = span(cells[-1:])
                 diamond = (diamond[0], y + 1, diamond[2])
                 kind, joined = "neo", True
@@ -612,7 +627,9 @@ class ChainTask(Task):
                     return None
             if any(touches(ground, w, clear=2) for w in walls):
                 return None
-            if wall is not None and any(touches(wall, other, clear=2) for other in taken):
+            # (with a run-up of 1 the wall is that close to the platform its path starts from, which is allowed)
+            clear_of = taken[:-1] if run == 1 and kinds[-1] in ("start", "jump") else taken
+            if wall is not None and any(touches(wall, other, clear=2) for other in clear_of):
                 return None
             # A stack stands against the platform it belongs to and clear of everything else
             if any(touches(ground, other) for other, _ in stacks):
@@ -668,7 +685,14 @@ class ChainTask(Task):
                 kept.append(k)
                 dropped = 0
         self._targets = [pads[k] for k in kept]
-        env.waypoints = [((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2) for x0, x1, z0, z1, y in self._targets]
+
+        def spot(k):
+            x0, x1, z0, z1, y = pads[k]
+            if self.neo_spot == "any" and self.kinds[k] == "neo":
+                return (int(rng.integers(x0, x1 + 1)) + 0.5, y + 1.0, int(rng.integers(z0, z1 + 1)) + 0.5)
+            return ((x0 + x1 + 1) / 2, y + 1.0, (z0 + z1 + 1) / 2)
+
+        env.waypoints = [spot(k) for k in kept]
         gx, gy, gz = env.goal
         env.waypoints.append((gx + 0.5, float(gy), gz + 0.5))      # at the diamond's foot, level with the platform top
         env.waypoint_index = 0
@@ -1539,6 +1563,14 @@ TASKS = {
     # mixall is for training: its 3-block neos start part-way through the recorded run (with no curriculum
     # attached, at its last point, just behind the wall) and half its scatter courses start on a random platform.
     "showall": partial(MixTask, ("chainx", "neos", "scatter", "sprawl", "neo3only")),
+    # neos of every shape, first or mid-course: run-ups of 2 to 4 blocks (neoshapes1: 1 to 4), landings of 1 to 4,
+    # the waypoint on any block of the landing. neomix: half those, half what the merged policies were trained on.
+    "neoshapes": partial(ChainTask, jumps=(1, 4), neo=0.6, neo_len=(1, 2, 3), neo_run=(2, 3, 4), neo_land=(1, 2, 3, 4),
+                         neo_spot="any", wall_margin=6),
+    "neoshapes1": partial(ChainTask, jumps=(1, 4), neo=0.6, neo_len=(1, 2, 3), neo_run=(1, 2, 3, 4), neo_land=(1, 2, 3, 4),
+                          neo_spot="any", wall_margin=6),
+    "neomix": partial(MixTask, ("neoshapes", "mixall"), (0.5, 0.5)),
+    "neomix1": partial(MixTask, ("neoshapes1", "mixall"), (0.5, 0.5)),
     "neo": NeoTask, "neo2": partial(NeoTask, neo=2), "neo3": partial(NeoTask, neo=3, length=15),
     "neo3short": partial(NeoTask, neo=3, length=10),     # the original 3-block run-up
 }
