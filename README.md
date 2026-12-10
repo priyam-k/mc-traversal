@@ -20,6 +20,7 @@ parkour between them. A Fabric mod runs the policy in the real game.
 - `widen.py` — gives a trained policy the lava channel (`lava="channel"`: lava in a grid of its own) with weights of zero, so it starts out playing exactly as it does with lava hidden
 - `anchor.py` — replay anchor (the cloning half of CLEAR): keeps states from the starting policy's play and pulls the policy back toward what it did in them, so PPO does not wear away rare skills
 - `warmup.py` — critic warm-up: trains the value estimate alone for a while before PPO may change a policy it did not train
+- `spread.py` — worlds spread over several processes, for `train.py --processes`
 - `strays.py` — where stray blocks can go on a course without changing how it is played
 - `ignore.py` — teaches a policy to ignore strays by cloning: the student plays with them, the teacher answers as if they were not there
 - `convnet.py` — a policy network that reads the block grid through 3D filters (`ignore.py --student conv`)
