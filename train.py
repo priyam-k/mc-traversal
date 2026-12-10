@@ -4,7 +4,7 @@ from functools import partial
 
 import torch
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import CallbackList
+from stable_baselines3.common.callbacks import CallbackList, CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 
 import run_options
@@ -81,6 +81,12 @@ parser.add_argument("--anchor-steps", type=int, default=0,
                     help="gradient steps before each round that pull the policy back toward what it did when "
                          "training began, on states from its own play then (see anchor.py); 0 is off")
 parser.add_argument("--anchor-states", type=int, default=100_000, help="states the anchor keeps")
+parser.add_argument("--anchor-task", default=None,
+                    help="courses the anchor's states come from (default: the training task). When training adds "
+                         "courses the starting policy fails on, name the ones it already plays well: anchored on "
+                         "the new ones too, it would be pulled back toward failing them")
+parser.add_argument("--save-every", type=int, default=0,
+                    help="also save the model every this many decisions, in the run's checkpoints folder; 0 is off")
 parser.add_argument("--envs", type=int, default=8,
                     help="environments stepped side by side. A round stays 16,384 decisions, so each gives "
                          "16,384 / envs of them; more envs gather faster because the policy is run once for all")
@@ -146,8 +152,11 @@ if __name__ == "__main__":      # worker processes import this file too, and mus
     if args.anchor_steps:
         # made after --sharpen, so the policy anchored to is the sharpened one
         back = (args.back_start, args.back_spread) if callback is not None and args.back_start is not None else None
-        extra.append(ReplayAnchor(args.task, env_options, steps=args.anchor_steps, states=args.anchor_states, back=back,
+        extra.append(ReplayAnchor(args.anchor_task or args.task, env_options, steps=args.anchor_steps, states=args.anchor_states, back=back,
                                   seed=args.seed))
+    if args.save_every:
+        # counted in steps of all the environments together
+        extra.append(CheckpointCallback(max(args.save_every // args.envs, 1), f"runs/{run_name}/checkpoints", "model"))
     if extra:
         callback = CallbackList([c for c in (callback, *extra) if c is not None])
 
