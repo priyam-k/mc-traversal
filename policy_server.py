@@ -42,11 +42,21 @@ def load_state(state, reached):
     X, Y, Z = env.size
     assert sy == Y and sx <= X and sz <= Z, "the box the mod sends has to fit the env's world"
 
-    # correct from block position to top face center position
-    waypoints = [(wp[0]+0.5, wp[1]+1, wp[2]+0.5) for wp in state["waypoints"]]
+    waypoints = []
+
+    if state["waypointsFromServer"]:
+        # server should plan and provide waypoints
+        if state["goal"] is not None:
+            waypoints = [state["goal"]]
+    else:
+        # client provides waypoints
+        waypoints = state["waypoints"]
+
     # no waypoints = no status, reached 0/0 waypoints
     if len(waypoints) == 0:
         return 0, 0
+    # correct from block position to top face center position
+    waypoints = [(wp[0]+0.5, wp[1]+1, wp[2]+0.5) for wp in waypoints]
     
     # The box goes in the middle of the env's world. `off` is what to take
     # away from a game coordinate to get an env coordinate.

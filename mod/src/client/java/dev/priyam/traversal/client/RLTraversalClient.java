@@ -30,7 +30,6 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.stream.Collectors;
 
 
 public class RLTraversalClient implements ClientModInitializer {
@@ -42,6 +41,8 @@ public class RLTraversalClient implements ClientModInitializer {
 	private long tickCount = 0;
 	private PolicyInput policyInput = null;
 	private KeyMapping toggleInputKey;
+	private KeyMapping lockPitchKey;
+	private boolean pitchLocked = false;
 
 	private int savedSprintWindow = 7;
 	private boolean smoothPrevRot = false;
@@ -60,6 +61,7 @@ public class RLTraversalClient implements ClientModInitializer {
 	private BlockPos goalWaypoint;
 	private KeyMapping addWaypointKey;
 	private KeyMapping removeWaypointKey;
+	private KeyMapping removeLastWaypointKey;
 	private KeyMapping clearWaypointsKey;
 	private KeyMapping toggleServerWaypoints;
 
@@ -316,6 +318,10 @@ public class RLTraversalClient implements ClientModInitializer {
 
 			// get waypoint status
 			waypointStatus = reply.get("reached").getAsInt();
+			// reached final waypoint
+			if (waypointStatus >= waypoints.size()) {
+				disablePolicyMode(client);
+			}
 
 			if (waypointsFromServer) {
 				if (reply.has("waypoints")) {
@@ -342,10 +348,12 @@ public class RLTraversalClient implements ClientModInitializer {
 			this.prevYRot = client.player.getYRot();
 			this.smoothPrevRot = true;
 			// set new rotation
-			client.player.setXRot(
-					Mth.clamp(client.player.getXRot() + reply.get("look").getAsFloat(), -90, 90)
-			);
 			client.player.setYRot(client.player.getYRot() + reply.get("turn").getAsFloat());
+			if (!pitchLocked) { // only set XRot (vertical rotation/pitch) if pitchLocked false
+				client.player.setXRot(
+						Mth.clamp(client.player.getXRot() + reply.get("look").getAsFloat(), -90, 90)
+				);
+			}
 		} catch (JsonParseException e) {
 			// malformed JSON
 			LOGGER.error("Policy server sent malformed action JSON:", e);
@@ -363,7 +371,7 @@ public class RLTraversalClient implements ClientModInitializer {
 
 	private void renderWaypoints(Minecraft client) {
 		if (waypointsFromServer && goalWaypoint != null) {
-			int goalColor = ARGB.color(255,0,0);
+			int goalColor = ARGB.color(150, 255, 0, 0);
 			int goalTextColor = ARGB.color(130, 9, 9);
 			Gizmos.cuboid(goalWaypoint, GizmoStyle.fill(goalColor));
 			Gizmos.billboardTextOverBlock("Goal", goalWaypoint, 1, goalTextColor, 0.5f);
@@ -426,11 +434,17 @@ public class RLTraversalClient implements ClientModInitializer {
 		toggleInputKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Toggle RL policy input", InputConstants.KEY_P, policyKeyCategory)
 		);
+		lockPitchKey = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Ignore policy pitch input", InputConstants.KEY_EQUALS, policyKeyCategory)
+		);
 		addWaypointKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Add policy waypoint", InputConstants.KEY_LBRACKET, waypointKeyCategory)
 		);
 		removeWaypointKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Remove policy waypoint", InputConstants.KEY_RBRACKET, waypointKeyCategory)
+		);
+		removeLastWaypointKey = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Remove last policy waypoint", InputConstants.KEY_MINUS, waypointKeyCategory)
 		);
 		clearWaypointsKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Clear policy waypoints", InputConstants.KEY_BACKSPACE, waypointKeyCategory)
@@ -485,6 +499,23 @@ public class RLTraversalClient implements ClientModInitializer {
 				}
 			}
 
+			// toggle pitch locked on/off
+			while (lockPitchKey.consumeClick()) {
+				pitchLocked = !pitchLocked;
+				String msg;
+				String keyName = KeyMappingHelper.getBoundKeyOf(lockPitchKey).getDisplayName().getString();
+				if (pitchLocked) {
+					// rising edge
+					msg = "Ignoring policy pitch inputs, press `%s` to toggle".formatted(keyName);
+				} else {
+					// falling edge
+					msg = "Using policy pitch inputs, press `%s` to toggle".formatted(keyName);
+				}
+				if (client.player != null) {
+					client.player.sendOverlayMessage(Component.literal(msg));
+				}
+			}
+
 			// toggle serverside (planned) waypoints
 			while (toggleServerWaypoints.consumeClick()) {
 				waypointsFromServer = !waypointsFromServer;
@@ -501,9 +532,9 @@ public class RLTraversalClient implements ClientModInitializer {
 				LOGGER.info("Toggled waypointsFromServer to {}", waypointsFromServer);
 				if (client.player != null) {
 					if (waypointsFromServer) {
-						client.player.sendOverlayMessage(Component.literal("Using server-planned waypoints"));
+						client.player.sendSystemMessage(Component.literal("Using server-planned waypoints"));
 					} else {
-						client.player.sendOverlayMessage(Component.literal("Using client-set waypoints"));
+						client.player.sendSystemMessage(Component.literal("Using client-set waypoints"));
 					}
 				}
 			}
@@ -552,6 +583,18 @@ public class RLTraversalClient implements ClientModInitializer {
 				}
 			}
 
+			// remove last waypoint
+			while (removeLastWaypointKey.consumeClick()) {
+				if (!waypoints.isEmpty()) {
+					waypoints.removeLast();
+					String msg = "Removed last waypoint (waypoint %d)".formatted(waypoints.size());
+					LOGGER.info(msg);
+					if (client.player != null) {
+						client.player.sendOverlayMessage(Component.literal(msg));
+					}
+				}
+			}
+
 			// clear waypoints
 			while (clearWaypointsKey.consumeClick()) {
 				this.waypoints.clear();
@@ -588,8 +631,15 @@ public class RLTraversalClient implements ClientModInitializer {
 					}
 
 					policyLoop(client);
+
+					String overlayMsg;
+					if (pitchLocked) {
+						overlayMsg = "Waypoint %d of %d - pitch locked".formatted(waypointStatus, waypoints.size());
+					} else {
+						overlayMsg = "Waypoint %d of %d".formatted(waypointStatus, waypoints.size());
+					}
 					client.player.sendOverlayMessage(
-							Component.literal("Waypoint %d of %d".formatted(waypointStatus, waypoints.size()))
+							Component.literal(overlayMsg)
 					);
 
 				}
