@@ -23,6 +23,7 @@ from stable_baselines3 import PPO
 import run_options
 from env import MinecraftEnv, AIR, LAVA, STONE, DIAMOND
 from env.tasks import ChainTask
+from strays import record_path, stray_cells
 
 
 class FieldTask(ChainTask):
@@ -81,12 +82,7 @@ k = int(sys.argv[5]) if mode == "strays" else 0
 _, opts = run_options.load(run)
 policy = PPO.load(f"runs/{run}/model", device="cpu")
 env = MinecraftEnv(task=FieldTask(sys.argv[5]) if mode == "field" else task, **opts)
-path = []
-tick = env._tick
-def recorded(*a):
-    tick(*a)
-    path.append((*env.pos, env.height))
-env._tick = recorded
+path = record_path(env)
 
 def play(obs, actions=None):
     """Policy (or a fixed list of actions) to the end of the episode. Returns success and the actions used."""
@@ -97,24 +93,6 @@ def play(obs, actions=None):
         obs, _, done, cut, info = env.step(a)
         if done or cut or (actions is not None and step == len(actions) - 1):
             return info["is_success"], used
-
-def stray_cells(points, rng, k):
-    """K air cells near the path that the player's body never came within 1 block of."""
-    X, Y, Z = env.size
-    pts = np.array(points)
-    near = np.zeros(env.size, bool)
-    far = np.ones(env.size, bool)
-    for x, y, z, h in pts[::2]:
-        x0, x1, z0, z1 = int(max(x - 4, 0)), int(min(x + 5, X)), int(max(z - 4, 0)), int(min(z + 5, Z))
-        y0, y1 = int(max(math.floor(y) - 2, 1)), int(min(math.floor(y) + 4, Y))
-        near[x0:x1, y0:y1, z0:z1] = True
-    for x, y, z, h in pts:                                  # cells whose cube overlaps the body grown by 1 block
-        x0, x1 = math.floor(x - 1.3), math.floor(x + 1.3)
-        z0, z1 = math.floor(z - 1.3), math.floor(z + 1.3)
-        y0, y1 = math.floor(y - 1.0), math.floor(y + h + 1.0)
-        far[max(x0, 0):x1 + 1, max(y0, 0):y1 + 1, max(z0, 0):z1 + 1] = False
-    cells = np.argwhere(near & far & (env.blocks == AIR))
-    return [tuple(int(v) for v in c) for c in cells[rng.choice(len(cells), size=min(k, len(cells)), replace=False)]]
 
 def where(cell, points):
     """A stray block relative to the nearest point of the path: level against the feet, and how far to the side."""
@@ -142,7 +120,7 @@ for seed in range(60_000, 60_000 + n):
             continue
         clean_ok += 1
         obs, _ = env.reset(seed=seed)
-        cells = stray_cells(points, rng, k)
+        cells = stray_cells(env, points, rng, k)
         for c in cells:
             env.set_block(*c, STONE)
         again, _ = play(env._get_obs())
@@ -169,8 +147,8 @@ for seed in range(60_000, 60_000 + n):
         steps[span][0] += len(actions); steps[span][1] += len(_)
 
 if mode == "strays":
-    print(f"{run} {task} {k} stray: finished clean {clean_ok}/{n}; of those, with the strays {both / clean_ok:.3f}"
-          f"  (clean keys replayed in the cluttered world: {replay_ok / clean_ok:.3f})", flush=True)
+    print(f"{run} {task} {k} stray: finished clean {clean_ok}/{n}; of those, with the strays {both / max(clean_ok, 1):.3f}"
+          f"  (clean keys replayed in the cluttered world: {replay_ok / max(clean_ok, 1):.3f})", flush=True)
     if k == 1:
         for (level, side), (count, kept) in sorted(by_place.items()):
             print(f"    level {level:+d} from the feet, {side} to the side: {count:4d} courses, {kept / count:.2f} still finished")
