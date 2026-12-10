@@ -2,7 +2,7 @@
 
     uv run clutter.py <run> <task> strays <courses> <K>
     uv run clutter.py <run> <task> ground <courses>
-    uv run clutter.py <run> <task> field <courses> flat|step|terrace|hills      (the task is not used)
+    uv run clutter.py <run> <task> field <courses> flat|step|terrace|hills|slope      (the task is not used)
 
 strays K   Play each course clean and keep every position the player passed through. Then put K stone
            blocks in air cells within 4 blocks of that path but never within 1 block of the player's
@@ -14,7 +14,8 @@ field KIND Not a course from training: solid ground two blocks deep, three waypo
            in any direction, then a diamond. flat: the waypoints are spots on the ground. step: each is on
            top of a single block standing on the ground, and the diamond is on a 3x3 slab one block high.
            terrace: as flat, with the ground one block higher past a line across the world. hills: as
-           flat, on rolling ground of three levels.
+           flat, on rolling ground of three levels. slope: as flat, on a hillside of five levels that
+           rises a block every two blocks, so waypoints are reached by several one-block jumps.
 """
 import sys, math
 from collections import defaultdict
@@ -42,6 +43,10 @@ class FieldTask(ChainTask):
             waves = sum(np.sin(xs * rng.uniform(0.15, 0.4) * math.cos(t) + zs * rng.uniform(0.15, 0.4) * math.sin(t) + rng.uniform(0, 6.3))
                         for t in rng.uniform(0, math.pi, 3))
             H += np.clip(np.round(waves / 1.5 + 1), 0, 2).astype(int)
+        elif self.kind == "slope":                           # a hillside: five levels, a block up every two blocks along
+            t = rng.uniform(0, 2 * math.pi)
+            along = (xs - X / 2) * math.cos(t) + (zs - Z / 2) * math.sin(t)
+            H += np.clip(np.round(along * 0.5 + 2 + rng.uniform(-0.5, 0.5)), 0, 4).astype(int)
         for x in range(X):
             for z in range(Z):
                 env.fill(x, x + 1, 0, H[x, z] + 1, z, z + 1, STONE)
