@@ -1,9 +1,6 @@
 package dev.priyam.traversal.client;
 
-import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
+import com.google.gson.*;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.priyam.traversal.RLTraversal;
 import net.fabricmc.api.ClientModInitializer;
@@ -59,9 +56,12 @@ public class RLTraversalClient implements ClientModInitializer {
 
 	private ArrayList<BlockPos> waypoints = new ArrayList<>();
 	private int waypointStatus = 0;
+	private boolean waypointsFromServer = false;
+	private BlockPos goalWaypoint;
 	private KeyMapping addWaypointKey;
 	private KeyMapping removeWaypointKey;
 	private KeyMapping clearWaypointsKey;
+	private KeyMapping toggleServerWaypoints;
 
 
 	/**
@@ -266,16 +266,32 @@ public class RLTraversalClient implements ClientModInitializer {
 			return;
 		}
 
-		// add waypoints to JSON payload
-		JsonArray waypointsJson = new JsonArray(waypoints.size());
-		for (BlockPos p : waypoints) {
-			JsonArray inner = new JsonArray(3);
-			inner.add(p.getX());
-			inner.add(p.getY());
-			inner.add(p.getZ());
-			waypointsJson.add(inner);
+		// add info about server-side vs client-side waypoints
+		stateMessage.addProperty("waypointsFromServer", waypointsFromServer);
+
+		if (waypointsFromServer) {
+			// add goal if exists
+			if (goalWaypoint == null) {
+				stateMessage.add("goal", null);
+			} else {
+				JsonArray inner = new JsonArray(3);
+				inner.add(goalWaypoint.getX());
+				inner.add(goalWaypoint.getY());
+				inner.add(goalWaypoint.getZ());
+				stateMessage.add("goal", inner);
+			}
+		} else {
+			// add normal waypoints
+			JsonArray waypointsJson = new JsonArray(waypoints.size());
+			for (BlockPos p : waypoints) {
+				JsonArray inner = new JsonArray(3);
+				inner.add(p.getX());
+				inner.add(p.getY());
+				inner.add(p.getZ());
+				waypointsJson.add(inner);
+			}
+			stateMessage.add("waypoints", waypointsJson);
 		}
-		stateMessage.add("waypoints", waypointsJson);
 
 
 		// CONVERT state -> action via policy
@@ -300,6 +316,25 @@ public class RLTraversalClient implements ClientModInitializer {
 
 			// get waypoint status
 			waypointStatus = reply.get("reached").getAsInt();
+
+			if (waypointsFromServer) {
+				if (reply.has("waypoints")) {
+					// load server-sent waypoints into this.waypoints
+					JsonArray serverWP = reply.get("waypoints").getAsJsonArray();
+					waypoints.clear();
+					for (JsonElement wp : serverWP) {
+						JsonArray coords = wp.getAsJsonArray();
+						waypoints.add(new BlockPos(
+								coords.get(0).getAsInt(),
+								coords.get(1).getAsInt(),
+								coords.get(2).getAsInt()
+						));
+					}
+				} else {
+					// expected waypoints from server but did not receive
+					LOGGER.warn("Expected server to send waypoints but did not receive");
+				}
+			}
 
 			// player rotation
 			// save previous rotation vals for smooth rotation rendering
@@ -327,6 +362,13 @@ public class RLTraversalClient implements ClientModInitializer {
 	}
 
 	private void renderWaypoints(Minecraft client) {
+		if (waypointsFromServer && goalWaypoint != null) {
+			int goalColor = ARGB.color(255,0,0);
+			int goalTextColor = ARGB.color(130, 9, 9);
+			Gizmos.cuboid(goalWaypoint, GizmoStyle.fill(goalColor));
+			Gizmos.billboardTextOverBlock("Goal", goalWaypoint, 1, goalTextColor, 0.5f);
+		}
+
 		for (int i = 0; i < waypoints.size(); i++) {
 			int color = ARGB.color(255,255,255);
 			if (i < waypointStatus) { // already completed
@@ -355,7 +397,12 @@ public class RLTraversalClient implements ClientModInitializer {
 			LOGGER.info("Tried to add waypoint but waypoint already exists here: {}", pos);
 			return false;
 		}
-		waypoints.add(pos);
+		// if server-sent waypoints, just maintain a single goal waypoint
+		if (waypointsFromServer) {
+			goalWaypoint = pos;
+		} else {
+			waypoints.add(pos);
+		}
 		return true;
 	}
 
@@ -387,6 +434,13 @@ public class RLTraversalClient implements ClientModInitializer {
 		);
 		clearWaypointsKey = KeyMappingHelper.registerKeyMapping(
 				new KeyMapping("Clear policy waypoints", InputConstants.KEY_BACKSPACE, waypointKeyCategory)
+		);
+		toggleServerWaypoints = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping(
+						"Toggle between server-planned waypoints and client-set waypoints",
+						InputConstants.KEY_BACKSLASH,
+						waypointKeyCategory
+				)
 		);
 
 
@@ -431,16 +485,48 @@ public class RLTraversalClient implements ClientModInitializer {
 				}
 			}
 
+			// toggle serverside (planned) waypoints
+			while (toggleServerWaypoints.consumeClick()) {
+				waypointsFromServer = !waypointsFromServer;
+				// set goalWaypoint to the last waypoint if exists, and clear remaining waypoints
+				// do this only on rising edge, so we don't set goalWaypoint when waypoints come from client
+				if (waypointsFromServer && !waypoints.isEmpty()) {
+					goalWaypoint = waypoints.getLast();
+					waypoints.clear();
+				}
+				// clear goalWaypoint on falling edge
+				if (!waypointsFromServer) {
+					goalWaypoint = null;
+				}
+				LOGGER.info("Toggled waypointsFromServer to {}", waypointsFromServer);
+				if (client.player != null) {
+					if (waypointsFromServer) {
+						client.player.sendOverlayMessage(Component.literal("Using server-planned waypoints"));
+					} else {
+						client.player.sendOverlayMessage(Component.literal("Using client-set waypoints"));
+					}
+				}
+			}
+
 			// add waypoint
 			while (addWaypointKey.consumeClick()) {
-				if (client.hitResult instanceof BlockHitResult b) {
+				// pick-block within 50 blocks, and only if its actually a block (not a miss)
+				if (client.player != null
+					&& client.player.pick(50, 1, false) instanceof BlockHitResult b
+					&& b.getType() == HitResult.Type.BLOCK
+				) {
 					if (addWaypoint(b.getBlockPos())) {
 						LOGGER.info("Added waypoint at {}", b.getBlockPos());
 						if (client.player != null) {
-							String msg = "Waypoint %d added at (%s)".formatted(
-									waypoints.size(),
-									b.getBlockPos().toShortString()
-							);
+							String msg;
+							if (waypointsFromServer) {
+								msg = "Goal set to (%s)".formatted(b.getBlockPos().toShortString());
+ 							} else {
+								msg = "Waypoint %d added at (%s)".formatted(
+										waypoints.size(),
+										b.getBlockPos().toShortString()
+								);
+							}
 							client.player.sendOverlayMessage(Component.literal(msg));
 						}
 					} else {
@@ -469,6 +555,7 @@ public class RLTraversalClient implements ClientModInitializer {
 			// clear waypoints
 			while (clearWaypointsKey.consumeClick()) {
 				this.waypoints.clear();
+				this.goalWaypoint = null;
 				LOGGER.info("Cleared all waypoints");
 				if (client.player != null) {
 					client.player.sendOverlayMessage(Component.literal("Cleared all waypoints!"));
