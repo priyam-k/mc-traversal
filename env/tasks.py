@@ -9,8 +9,8 @@ A task decides these things and nothing else:
 
 The reward each decision is
     -step_penalty + gamma * potential(s') - potential(s)
-plus success_reward on success or -death_penalty on death. The shaping term is
-skipped on the final step.
+plus success_reward on success or -death_penalty on death, and less damage_penalty
+for each health point lost to a fall. The shaping term is skipped on the final step.
 
 To add a task (parkour, bridging, ...), subclass Task and add it to TASKS.
 """
@@ -28,6 +28,7 @@ class Task:
     step_penalty = 0.01
     success_reward = 10.0
     death_penalty = 5.0
+    damage_penalty = death_penalty / 20      # for each health point lost to a fall: losing all 20 costs what dying does
 
     def build(self, env, rng):
         raise NotImplementedError
@@ -1570,6 +1571,7 @@ TASKS = {
     "mountain": partial(TerrainTask, styles=("mountain",)),
     "cliffs": partial(TerrainTask, styles=("cliffs",)),
     "forest": partial(TerrainTask, styles=("forest",)),
+    "terramix": partial(MixTask, ("terrain", "mixall"), (0.5, 0.5)),     # half natural ground, half the courses
     "showall": partial(MixTask, ("chainx", "neos", "scatter", "sprawl", "neo3only")),
     # neos of every shape, first or mid-course: run-ups of 2 to 4 blocks (neoshapes1: 1 to 4), landings of 1 to 4,
     # the waypoint on any block of the landing. neomix: half those, half what the merged policies were trained on.

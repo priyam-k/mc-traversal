@@ -90,6 +90,8 @@ AIR_FRICTION = 0.91
 INPUT_SCALE = 0.98
 SNEAK_INPUT = 0.3              # movement keys count this much while sneaking
 EDGE_STEP = 0.05               # a sneaking move is cut back in steps of this size
+SAFE_FALL = 3.0                # blocks fallen without harm; each whole block beyond costs one health point (half a heart)
+MAX_HEALTH = 20
 STEP_HEIGHT = 0.6              # ground this close below the feet counts as "an edge to stay on"
 MOMENTUM_CUTOFF = 0.003        # smaller speeds are set to zero
 MINOR_COLLISION = 0.13962634   # radians (8 degrees): a wall hit at less than this off the keys' direction keeps a sprint
@@ -128,6 +130,7 @@ class MinecraftEnv(gym.Env):
         step_penalty=None,
         lava="shown",
         minor_collision=True,
+        fall_damage=True,
         render_mode=None,
         task_kwargs=None,
     ):
@@ -169,6 +172,11 @@ class MinecraftEnv(gym.Env):
                       the game (see SPRINT AND WALLS above). False: any wall
                       hit does, which is what policies trained before this
                       option existed learned on.
+        fall_damage   True: a fall of more than 3 blocks takes health, one point
+                      (half a heart) for each whole block beyond 3, as in the
+                      game, and the player dies when its 20 points are gone.
+                      Each point lost also costs the task's damage_penalty.
+                      The health is not part of the observation.
         lava          how the block grid shows lava.
                       "shown": as -1, in the same cells that hold 1 for solid.
                       "hidden": as air. Lava only ever lies on the world's
@@ -211,6 +219,7 @@ class MinecraftEnv(gym.Env):
         self.gamma = gamma
         self.lava = lava
         self.minor_collision = minor_collision
+        self.fall_damage = fall_damage
         self.render_mode = render_mode
         self.task = make_task(task, **(task_kwargs or {}))
         self.step_penalty = self.task.step_penalty if step_penalty is None else step_penalty
@@ -252,6 +261,8 @@ class MinecraftEnv(gym.Env):
         self.hit_wall = False           # ran into a block sideways last tick, squarely enough to stop a sprint
         self.jump_delay = 0
         self.dead = False
+        self.health = MAX_HEALTH        # health points, two to a heart; only falls take any away
+        self.hurt = 0                   # health points lost during the current decision
         self.goal = (0, 0, 0)           # block the task is about
         self.waypoints = []             # points to pass in order, if the task sets any
         self.waypoint_index = 0         # the one being headed for
@@ -344,10 +355,14 @@ class MinecraftEnv(gym.Env):
 
     def _move(self, axis, d):
         """Move along one axis and stop at the first solid block; returns True
-        if it hit one. Speeds stay under one block per tick in these small
-        worlds, so the block hit is the one containing the leading face."""
+        if it hit one. The block hit is taken to be the one containing the
+        leading face, which holds for a move of under a block. A longer one (a
+        fall of more than about 8 blocks gets that fast) is made in parts."""
         if d == 0.0:
             return False
+        if abs(d) > 0.9:
+            parts = math.ceil(abs(d) / 0.9)
+            return any(self._move(axis, d / parts) for _ in range(parts))
         p = self.pos
         p[axis] += d
         if not self._collides(*p):
@@ -478,10 +493,16 @@ class MinecraftEnv(gym.Env):
             if keys >= 1e-5 and went >= 1e-5:
                 cosine = (key_x * went_x + key_z * went_z) / math.sqrt(keys * went)
                 self.hit_wall = math.acos(max(-1.0, min(1.0, cosine))) >= MINOR_COLLISION
-        if self.on_ground:
-            self.fall_distance = 0.0
-        elif self.pos[1] < y_before:
+        # As in the 26.3 client (Entity.checkFallDamage, LivingEntity.calculateFallDamage): the way down is
+        # added up every tick, the one it lands on included, and counted from the top of a jump
+        if self.pos[1] < y_before:
             self.fall_distance += y_before - self.pos[1]
+        if self.on_ground:
+            if self.fall_damage:
+                harm = max(0, math.floor(self.fall_distance + 1e-6 - SAFE_FALL))
+                self.health -= harm
+                self.hurt += harm
+            self.fall_distance = 0.0
 
         # Gravity and friction, using the ground state from before the move
         v[1] = (v[1] - GRAVITY) * DRAG_Y
@@ -493,7 +514,7 @@ class MinecraftEnv(gym.Env):
         self.sneaking = sneak or (self.sneaking and self._collides(*self.pos, height=PLAYER_HEIGHT))
         self.height = SNEAK_HEIGHT if self.sneaking else PLAYER_HEIGHT
 
-        if self._touches(LAVA) or self.pos[1] < -2.0:
+        if self._touches(LAVA) or self.pos[1] < -2.0 or self.health <= 0:
             self.dead = True
             return
 
@@ -709,6 +730,7 @@ class MinecraftEnv(gym.Env):
         self.height, self.fall_distance = PLAYER_HEIGHT, 0.0
         self.hit_wall, self.jump_delay = False, 0
         self.dead = False
+        self.health, self.hurt = MAX_HEALTH, 0
         self.steps = 0
         self._phi = self.task.potential(self)
         return self._get_obs()
@@ -742,6 +764,7 @@ class MinecraftEnv(gym.Env):
         jump, sprint, sneak = bool(a[2]), bool(a[3]), bool(a[4])
         attack, use = bool(a[5]), bool(a[6])
         turn, look = self.turn_bins[a[7]], self.turn_bins[a[8]]
+        self.hurt = 0
         for t in range(self.action_repeat):
             # A held right click places one block per decision, not one per tick
             self._tick(turn, look, forward, strafe, jump, sprint, sneak, attack, use and t == 0)
@@ -752,6 +775,8 @@ class MinecraftEnv(gym.Env):
 
         terminated, success, bonus = self.task.outcome(self)
         reward = bonus - self.step_penalty
+        if not self.dead:
+            reward -= self.hurt * self.task.damage_penalty
         if not terminated and self.shaping != "none":
             phi = self.task.potential(self)
             discount = self.gamma if self.shaping == "discounted" else 1.0
@@ -765,6 +790,7 @@ class MinecraftEnv(gym.Env):
             "is_success": bool(success),
             "distance": self.horizontal_distance_to_goal(),
             "dead": self.dead,
+            "health": self.health,
             **self.task.info(self),
         }
 
