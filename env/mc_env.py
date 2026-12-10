@@ -425,6 +425,8 @@ class MinecraftEnv(gym.Env):
                 v[2] += c * SPRINT_JUMP_BOOST
             self.jump_delay = JUMP_COOLDOWN
 
+        # Movement keys, as in the 26.3 client (LocalPlayer.modifyInput). Its applyInput
+        # skips LivingEntity.applyInput's second 0.98 for the player being controlled.
         # Movement keys. Each input is scaled by 0.98; the pair is only
         # shortened to length 1 when it is longer than that, so a diagonal
         # (W plus A or D) ends up 2% stronger than W alone.
