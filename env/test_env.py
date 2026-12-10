@@ -13,7 +13,9 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
+from .pathfind import SIGHT, Ground
 from .tasks import CORNER, TASKS, ChainTask, Task, jump_between
+from .terrain import STYLES, make_terrain
 
 
 class FlatTask(Task):
@@ -1463,6 +1465,120 @@ def test_neo_shapes():
     a, b = MinecraftEnv(task="neo3only"), MinecraftEnv(task=ChainTask(jumps=1, neo=1.0, neo_len=(3,), wall_margin=6, neo_run=(4,), neo_land=(4,)))
     for seed in range(20):
         assert np.array_equal(a.reset(seed=seed)[0], b.reset(seed=seed)[0])
+
+
+def _ground(heights, default=3, size=(12, 12, 12)):
+    """A world from column heights: {(x, z): height of the top block}, the rest at `default`."""
+    blocks = np.zeros(size, dtype=np.int8)
+    for x in range(size[0]):
+        for z in range(size[2]):
+            blocks[x, :heights.get((x, z), default) + 1, z] = STONE
+    return Ground(blocks)
+
+
+def _moves(ground, a, b=None):
+    """Kinds of the moves out of cell a (to cell b, if given)."""
+    i = ground.index(*a)
+    return sorted(kind for j, moves in ground.into.items() for src, _, kind in moves
+                  if src == i and (b is None or j == ground.index(*b)))
+
+
+def test_pathfind_moves():
+    # open ground: only walking, in all 8 directions, and no jump is looked for
+    flat = _ground({})
+    assert _moves(flat, (5, 4, 5)) == ["walk"] * 8
+    # a block up, a block down, 3 down, 4 down (no move), a 2-block face (no move)
+    g = _ground({(6, 5): 4, (4, 5): 2, (5, 6): 0, (5, 4): 5})
+    assert _moves(g, (5, 4, 5), (6, 5, 5)) == ["step"] and _moves(g, (5, 4, 5), (4, 3, 5)) == ["drop"]
+    assert _moves(g, (5, 4, 5), (5, 1, 6)) == ["drop"] and _moves(g, (5, 4, 5), (5, 6, 4)) == []
+    assert _moves(_ground({(5, 6): -1}), (5, 4, 5), (5, 0, 6)) == []
+    # no stepping up under a ceiling two blocks above the feet
+    low = _ground({(6, 5): 4})
+    assert _moves(low, (5, 4, 5), (6, 5, 5)) == ["step"]
+    blocks = np.zeros((12, 12, 12), dtype=np.int8)
+    blocks[:, :4] = STONE
+    blocks[6, 4, 5] = STONE
+    blocks[5, 6, 5] = STONE
+    assert _moves(Ground(blocks), (5, 4, 5), (6, 5, 5)) == []
+
+    # A mountainside, as in the game: a ledge with the mountain on one side and a drop on the other.
+    # Along the ledge (the "diamond pair"): a walk.
+    side = {(x, z): 9 for x in range(12) for z in range(5)} | {(x, z): 0 for x in range(12) for z in range(6, 12)}
+    assert _moves(_ground(side), (5, 4, 5), (6, 4, 5)) == ["walk"]
+    # A column of the mountain sticks out across the ledge (the "gold pair"): past it through the open air
+    assert _moves(_ground(side | {(6, 5): 9}), (5, 4, 5), (7, 4, 5)) == ["neo 1"]
+    assert _moves(_ground(side | {(6, 5): 9, (7, 5): 9}), (5, 4, 5), (8, 4, 5)) == ["neo 2"]
+    # The ledge carries on a block out and a block up, the mountain filling the corner between (the "emerald pair")
+    up = _ground(side | {(6, 5): 9, (6, 6): 4})
+    assert _moves(up, (5, 4, 5), (6, 5, 6)) == ["corner"] and _moves(up, (6, 5, 6), (5, 4, 5)) == ["corner"]
+    # the same on one level, and with the open corner standable: then it is two walks, not a hop
+    assert _moves(_ground(side | {(6, 5): 9, (6, 6): 3}), (5, 4, 5), (6, 4, 6)) == ["corner"]
+    assert _moves(_ground(side | {(6, 5): 9, (6, 6): 3, (5, 6): 3}), (5, 4, 5), (6, 4, 6)) == []
+    # two along and one out, the straight line walled off
+    assert _moves(_ground(side | {(6, 5): 9, (7, 6): 3}), (5, 4, 5), (7, 4, 6)) == ["around"]
+    # a gap of 2 in open ground is jumped, a gap of 4 is not
+    gap = {(x, z): 0 for x in (5, 6) for z in range(12)}
+    assert _moves(_ground(gap), (4, 4, 5), (7, 4, 5)) == ["jump 2"]
+    wide = _ground(gap | {(x, z): 0 for x in (7, 8) for z in range(12)})
+    assert _moves(wide, (4, 4, 5), (9, 4, 5)) == [] and _moves(wide, (4, 4, 5), (5, 1, 5)) == ["drop"]
+
+
+def test_pathfind_routes():
+    # A face 2 blocks high across the world, with one staircase in it: the route goes round by the stairs
+    heights = {(x, z): 5 for x in range(8, 16) for z in range(16)} | {(7, 12): 4}
+    ground = _ground(heights, size=(16, 12, 16))
+    routes = ground.to(12, 6, 3)
+    start = ground.index(3, 4, 3)
+    cells, kinds = routes.route(start)
+    assert set(kinds) == {"walk", "step"} and kinds.count("step") == 2
+    assert ground.cell(cells[kinds.index("step") + 1]) == (7, 5, 12)
+    # waypoints: a few, none further than SIGHT from the one before, the last one the goal
+    points = [ground.cell(i) for i in routes.target(start)]
+    assert points[-1] == (12, 6, 3) and 3 <= len(points) <= 12
+    for a, b in zip([(3, 4, 3)] + points, points):
+        assert math.hypot(b[0] - a[0], b[2] - a[2]) <= SIGHT
+    # the waypoints are fixed in the world: further along the route, the same ones are left
+    assert [ground.cell(i) for i in routes.target(cells[4])] == points[-len(routes.target(cells[4])):]
+    # every cell has a route (there is a way down from the top by dropping... there is not: 2 blocks is fine)
+    assert len(routes.cost) == len(ground.cells)
+    # a pit 5 deep has no way out
+    pit = _ground({(5, 5): 0}, default=5)
+    assert pit.index(5, 1, 5) not in pit.to(2, 6, 2).cost
+
+
+def test_terrain():
+    rng = np.random.default_rng(0)
+    for style in STYLES:
+        blocks = make_terrain(rng, (40, 48, 40), style)
+        assert blocks[:, 0].all() and not blocks[:, -8:].any()             # a floor everywhere, room above
+        ground = Ground(blocks)
+        assert len(ground.cells) >= 1600                                    # somewhere to stand in every column
+    # an episode: same seed, same episode; other worlds for a test than for training
+    env = MinecraftEnv(task="terrain", action_repeat=2, max_steps=600)
+    first, _ = env.reset(seed=3)
+    assert env.size == (40, 48, 40) and env.on_ground and len(env.waypoints) >= 1
+    blocks, points = env.blocks.copy(), list(env.waypoints)
+    again, _ = env.reset(seed=3)
+    assert np.array_equal(first, again) and np.array_equal(blocks, env.blocks) and points == env.waypoints
+    other = MinecraftEnv(task="terrain", task_kwargs={"first": 1000}, action_repeat=2, max_steps=600)
+    other.reset(seed=3)
+    assert not np.array_equal(blocks, other.blocks)
+    # a course built after a terrain episode gets the environment's own world size back
+    mixed = MinecraftEnv(task="terrain")
+    mixed.reset(seed=0)
+    mixed.task = TASKS["chain"]()
+    mixed.reset(seed=0)
+    assert mixed.size == (32, 8, 32) and mixed.blocks.shape == (32, 8, 32)
+    # walking the route's cells in order ends the episode as a success, and the waypoint is always ahead
+    env.reset(seed=4)
+    task = env.task
+    cells, _ = task.routes.route(task.at)
+    for i in cells[1:]:
+        x, y, z = task.ground.cell(i)
+        env.pos, env.on_ground = [x + 0.5, float(y), z + 0.5], True
+        task.update(env)
+        assert task.at == i or task.done
+    assert task.finished(env)
 
 
 def test_wall_margin():

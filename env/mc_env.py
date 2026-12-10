@@ -197,7 +197,7 @@ class MinecraftEnv(gym.Env):
         if lava not in ("shown", "hidden", "channel"):
             raise ValueError("lava must be 'shown', 'hidden' or 'channel'")
 
-        self.size = tuple(size)
+        self.size = self._own_size = tuple(size)
         self.action_repeat = action_repeat
         self.max_steps = max_steps
         self.turn_bins = tuple(float(b) for b in turn_bins)
@@ -260,6 +260,13 @@ class MinecraftEnv(gym.Env):
         self.mine_progress = 0
         self.steps = 0
         self._state_placed = False      # a task put a whole player state in place (set_player_state)
+
+    def resize(self, size):
+        """Give the world another size, empty, for this episode. For a task's
+        build(), when its world does not fit the size the environment was made
+        with (TerrainTask); reset() puts that size back before the next build."""
+        self.size = tuple(size)
+        self.blocks = np.zeros(self.size, dtype=np.int8)
 
     def in_bounds(self, x, y, z):
         X, Y, Z = self.size
@@ -671,6 +678,8 @@ class MinecraftEnv(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if self.size != self._own_size:
+            self.resize(self._own_size)
         self.blocks[:] = AIR
         self._reset_state()
         self.task.build(self, self.np_random)   # sets blocks, pos, yaw, goal

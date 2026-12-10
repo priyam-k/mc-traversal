@@ -1521,6 +1521,8 @@ class NeoBackTask(ChainTask):
             self.spread = spread
 
 
+from .terrain import TerrainTask  # noqa: E402  (terrain.py needs Task from this file)
+
 TASKS = {
     "reach": ReachTask, "jump": JumpTask, "mine": MineTask, "parkour": ParkourTask, "climb": ClimbTask,
     "chain": ChainTask,
@@ -1562,6 +1564,12 @@ TASKS = {
     # The same kinds of course as whole courses, for filming and testing: every one starts on its start pad.
     # mixall is for training: its 3-block neos start part-way through the recorded run (with no curriculum
     # attached, at its last point, just behind the wall) and half its scatter courses start on a random platform.
+    # natural ground, crossed along waypoints planned over its blocks (terrain.py)
+    "terrain": TerrainTask,
+    "hills": partial(TerrainTask, styles=("hills",)),
+    "mountain": partial(TerrainTask, styles=("mountain",)),
+    "cliffs": partial(TerrainTask, styles=("cliffs",)),
+    "forest": partial(TerrainTask, styles=("forest",)),
     "showall": partial(MixTask, ("chainx", "neos", "scatter", "sprawl", "neo3only")),
     # neos of every shape, first or mid-course: run-ups of 2 to 4 blocks (neoshapes1: 1 to 4), landings of 1 to 4,
     # the waypoint on any block of the landing. neomix: half those, half what the merged policies were trained on.

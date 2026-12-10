@@ -25,6 +25,9 @@ parkour between them. A Fabric mod runs the policy in the real game.
 - `ignore.py` — teaches a policy to ignore strays by cloning: the student plays with them, the teacher answers as if they were not there
 - `convnet.py` — a policy network that reads the block grid through 3D filters (`ignore.py --student conv`)
 - `clutter.py` — tests a policy on what training never showed it: stray blocks its own path never comes near, solid ground under a course in place of lava, and open ground (flat, single steps, a long ledge, hills)
+- `env/terrain.py` — natural ground (hills, a mountainside, terraces, forest) and the task of crossing it to a goal; worlds are numbered, so a policy can be tested on ones it was not trained on
+- `env/pathfind.py` — routes over any block world, cell by cell: walking, stepping up, dropping, jumps, and the hops around corners a mountainside needs; gives the waypoints for a route, from wherever the player stands
+- `terrain_eval.py` — how a policy does on natural ground: by kind of world, how its episodes end, and by kind of move
 - `dagger.py` — merges trained policies into one new network of any size: the student plays, each course's teacher says what it would have done
 
 ## Plan
