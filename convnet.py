@@ -19,17 +19,20 @@ from env.mc_env import HEAD_SIZE
 
 class GridConv(BaseFeaturesExtractor):
     """grid_shape  the grid's size as (ahead, levels, sideways), as the observation is laid out
-    channels    filters in each of the two 3x3x3 layers
-    out         values kept per cell after them"""
+    channels    3x3x3 filters: each reads a cell and the 26 around it
+    out         values kept per cell, after two more layers that work on one cell's filter outputs at a time
 
-    def __init__(self, observation_space, grid_shape=(7, 6, 11), channels=8, out=4):
+    One layer of 3x3x3 filters, not two: a second one triples the time of a training step on a CPU
+    (83 ms against 35 ms on a batch of 1024; the plain network takes 2 ms)."""
+
+    def __init__(self, observation_space, grid_shape=(7, 6, 11), channels=16, out=4):
         cells = int(np.prod(grid_shape))
         self.grid_shape = tuple(grid_shape)
         self.layers = (observation_space.shape[0] - HEAD_SIZE) // cells      # 1, or 2 with lava in a grid of its own
         super().__init__(observation_space, HEAD_SIZE + out * cells)
         self.conv = nn.Sequential(                           # outside the grid counts as air (zero padding)
             nn.Conv3d(self.layers, channels, 3, padding=1), nn.ReLU(),
-            nn.Conv3d(channels, channels, 3, padding=1), nn.ReLU(),
+            nn.Conv3d(channels, channels, 1), nn.ReLU(),
             nn.Conv3d(channels, out, 1), nn.ReLU())
 
     def forward(self, obs):
