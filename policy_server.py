@@ -12,9 +12,6 @@ from env.mc_env import FORWARD_KEYS, STRAFE_KEYS
 
 HOST, PORT = "127.0.0.1", 4242
 
-
-WAYPOINTS = [(-3.5, 136, 9.5), (-3.5,136,19.5), (-8.5, 137, 19.5)]
-
 IDLE = {"forward": False, "backward": False, "left": False, "right": False,
         "jump": False, "sprint": False, "shift": False, "turn": 0.0, "look": 0.0}
 
@@ -45,6 +42,12 @@ def load_state(state, reached):
     X, Y, Z = env.size
     assert sy == Y and sx <= X and sz <= Z, "the box the mod sends has to fit the env's world"
 
+    # correct from block position to top face center position
+    waypoints = [(wp[0]+0.5, wp[1]+1, wp[2]+0.5) for wp in state["waypoints"]]
+    # no waypoints = no status, reached 0/0 waypoints
+    if len(waypoints) == 0:
+        return 0, 0
+    
     # The box goes in the middle of the env's world. `off` is what to take
     # away from a game coordinate to get an env coordinate.
     ax, az = (X - sx) // 2, (Z - sz) // 2
@@ -67,18 +70,19 @@ def load_state(state, reached):
 
     # A waypoint is reached by standing on its block (as ChainTask._standing_on).
     # Later ones are checked first, so a skipped waypoint is not waited for.
-    for i in range(len(WAYPOINTS) - 1, reached - 1, -1):
-        wx, wy, wz = WAYPOINTS[i]
+    for i in range(len(waypoints) - 1, reached - 1, -1):
+        wx, wy, wz = waypoints[i]
         if (state["onGround"] and wy - 1e-6 <= state["y"] <= wy + 1.0 + 1e-6
                 and abs(state["x"] - wx) < 0.8 and abs(state["z"] - wz) < 0.8):
             reached = i + 1
             break
 
-    env.waypoints = [(x - off[0], y - off[1], z - off[2]) for x, y, z in WAYPOINTS]
+    env.waypoints = [(x - off[0], y - off[1], z - off[2]) for x, y, z in waypoints]
     env.waypoint_index = reached
     gx, gy, gz = env.waypoints[-1]
     env.goal = (math.floor(gx), math.floor(gy), math.floor(gz))
-    return reached
+    
+    return reached, len(waypoints)
 
 
 def keys(action):
@@ -101,17 +105,18 @@ def serve():
         with conn, conn.makefile("rw", encoding="utf-8", newline="\n") as f:
             for line in f:
                 before = reached
-                reached = load_state(json.loads(line), reached)
+                reached, total_waypoints = load_state(json.loads(line), reached)
                 if reached != before:
-                    print(f"reached waypoint {reached} of {len(WAYPOINTS)}")
-                if reached >= len(WAYPOINTS):
+                    print(f"reached waypoint {reached} of {total_waypoints}")
+                if reached >= total_waypoints:
                     reply = IDLE
                 else:
                     if tickParity:
                         action, _ = model.predict(env._get_obs(), deterministic=True)
 
                     reply = keys(action)
-                f.write(json.dumps(reply) + "\n")
+
+                f.write(json.dumps({**reply, "reached": reached}) + "\n")
                 f.flush()
 
                 tickParity = not tickParity

@@ -1,5 +1,6 @@
 package dev.priyam.traversal.client;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
@@ -16,6 +17,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Vec3i;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
@@ -31,6 +33,7 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.stream.Collectors;
 
 
 public class RLTraversalClient implements ClientModInitializer {
@@ -58,6 +61,7 @@ public class RLTraversalClient implements ClientModInitializer {
 	private int waypointStatus = 0;
 	private KeyMapping addWaypointKey;
 	private KeyMapping removeWaypointKey;
+	private KeyMapping clearWaypointsKey;
 
 
 	/**
@@ -113,6 +117,9 @@ public class RLTraversalClient implements ClientModInitializer {
 		this.savedSprintWindow = client.options.sprintWindow().get();
 		client.options.sprintWindow().set(0);
 
+		// reset waypoint counter
+		this.waypointStatus = 0;
+
 		// everything succeeded and policy mode is active!
 		LOGGER.info("Enabled policy mode and connected to policySocket successfully!");
 		return true;
@@ -151,6 +158,11 @@ public class RLTraversalClient implements ClientModInitializer {
 		client.options.sprintWindow().set(this.savedSprintWindow);
 
 		LOGGER.info("Disabled policy mode and closed socket!");
+		if (client.player != null) {
+			client.player.sendSystemMessage(
+					Component.literal("Policy mode disabled")
+			);
+		}
 	}
 
 	private @Nullable String doPolicyExchange(Minecraft client, String message) {
@@ -242,12 +254,29 @@ public class RLTraversalClient implements ClientModInitializer {
 		return message;
 	}
 
+	/**
+	 * Handles typical policy loop, including fetching the current client state,
+	 * completing the policy exchange with the policy server, and setting the resulting action
+	 * @param client Minecraft client
+	 */
 	private void policyLoop(Minecraft client) {
 		// GET current state
 		JsonObject stateMessage = getCurrentState(client);
 		if (stateMessage == null) {
 			return;
 		}
+
+		// add waypoints to JSON payload
+		JsonArray waypointsJson = new JsonArray(waypoints.size());
+		for (BlockPos p : waypoints) {
+			JsonArray inner = new JsonArray(3);
+			inner.add(p.getX());
+			inner.add(p.getY());
+			inner.add(p.getZ());
+			waypointsJson.add(inner);
+		}
+		stateMessage.add("waypoints", waypointsJson);
+
 
 		// CONVERT state -> action via policy
 		String actionResponse = doPolicyExchange(client, stateMessage.toString());
@@ -268,6 +297,9 @@ public class RLTraversalClient implements ClientModInitializer {
 					reply.get("shift").getAsBoolean(),
 					reply.get("sprint").getAsBoolean()
 			));
+
+			// get waypoint status
+			waypointStatus = reply.get("reached").getAsInt();
 
 			// player rotation
 			// save previous rotation vals for smooth rotation rendering
@@ -295,7 +327,6 @@ public class RLTraversalClient implements ClientModInitializer {
 	}
 
 	private void renderWaypoints(Minecraft client) {
-		LOGGER.info("rendering waypoints: {}", waypoints.size());
 		for (int i = 0; i < waypoints.size(); i++) {
 			GizmoStyle style = GizmoStyle.stroke(ARGB.color(255,255,255));
 			if (i < waypointStatus) { // already completed
@@ -352,7 +383,10 @@ public class RLTraversalClient implements ClientModInitializer {
 				new KeyMapping("Add policy waypoint", InputConstants.KEY_LBRACKET, waypointKeyCategory)
 		);
 		removeWaypointKey = KeyMappingHelper.registerKeyMapping(
-			new KeyMapping("Remove policy waypoint", InputConstants.KEY_RBRACKET, waypointKeyCategory)
+				new KeyMapping("Remove policy waypoint", InputConstants.KEY_RBRACKET, waypointKeyCategory)
+		);
+		clearWaypointsKey = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Clear policy waypoints", InputConstants.KEY_BACKSPACE, waypointKeyCategory)
 		);
 
 
@@ -381,10 +415,18 @@ public class RLTraversalClient implements ClientModInitializer {
 					disablePolicyMode(client);
 				} else {
 					// rising edge -- turning on policy
-					if (!enablePolicyMode(client)) {
-//						LOGGER.error("Failed to connect to policySocket and enable policy mode");
-						// TODO give player warning here
-						LOGGER.info("this is a message that is sent to the player that policySocket connect failed");
+					if (client.player != null && enablePolicyMode(client)) {
+						if (client.player != null) {
+							client.player.sendSystemMessage(
+									Component.literal("Policy mode enabled!")
+							);
+						}
+					} else {
+						if (client.player != null) {
+							client.player.sendSystemMessage(
+									Component.literal("Failed to connect to policy server and enable policy mode")
+							);
+						}
 					}
 				}
 			}
@@ -394,6 +436,13 @@ public class RLTraversalClient implements ClientModInitializer {
 				if (client.hitResult instanceof BlockHitResult b) {
 					if (addWaypoint(b.getBlockPos())) {
 						LOGGER.info("Added waypoint at {}", b.getBlockPos());
+						if (client.player != null) {
+							String msg = "Waypoint %d added at (%s)".formatted(
+									waypoints.size(),
+									b.getBlockPos().toShortString()
+							);
+							client.player.sendOverlayMessage(Component.literal(msg));
+						}
 					} else {
 						LOGGER.info("Failed to add waypoint at {}", b.getBlockPos());
 					}
@@ -405,9 +454,24 @@ public class RLTraversalClient implements ClientModInitializer {
 				if (client.hitResult instanceof BlockHitResult b) {
 					if (removeWaypoint(b.getBlockPos())) {
 						LOGGER.info("Removed waypoint at {}", b.getBlockPos());
+						if (client.player != null) {
+							String msg = "Waypoint removed from (%s)".formatted(
+									b.getBlockPos().toShortString()
+							);
+							client.player.sendOverlayMessage(Component.literal(msg));
+						}
 					} else {
 						LOGGER.info("Failed to remove waypoint at {}", b.getBlockPos());
 					}
+				}
+			}
+
+			// clear waypoints
+			while (clearWaypointsKey.consumeClick()) {
+				this.waypoints.clear();
+				LOGGER.info("Cleared all waypoints");
+				if (client.player != null) {
+					client.player.sendOverlayMessage(Component.literal("Cleared all waypoints!"));
 				}
 			}
 
@@ -437,6 +501,9 @@ public class RLTraversalClient implements ClientModInitializer {
 					}
 
 					policyLoop(client);
+					client.player.sendOverlayMessage(
+							Component.literal("Waypoint %d of %d".formatted(waypointStatus, waypoints.size()))
+					);
 
 				}
 
