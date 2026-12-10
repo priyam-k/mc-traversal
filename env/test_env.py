@@ -13,7 +13,7 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
-from .pathfind import SIGHT, Ground
+from .pathfind import KINDS, SIGHT, Ground
 from .tasks import CORNER, TASKS, ChainTask, Task, jump_between
 from .terrain import STYLES, make_terrain
 
@@ -1478,9 +1478,9 @@ def _ground(heights, default=3, size=(12, 12, 12)):
 
 def _moves(ground, a, b=None):
     """Kinds of the moves out of cell a (to cell b, if given)."""
-    i = ground.index(*a)
-    return sorted(kind for j, moves in ground.into.items() for src, _, kind in moves
-                  if src == i and (b is None or j == ground.index(*b)))
+    i, wanted = ground.at(*a), None if b is None else ground.at(*b)
+    return sorted(KINDS[kind] for j, moves in enumerate(ground.into) for src, _, kind in moves
+                  if src == i and (b is None or j == wanted))
 
 
 def test_pathfind_moves():
@@ -1491,6 +1491,7 @@ def test_pathfind_moves():
     g = _ground({(6, 5): 4, (4, 5): 2, (5, 6): 0, (5, 4): 5})
     assert _moves(g, (5, 4, 5), (6, 5, 5)) == ["step"] and _moves(g, (5, 4, 5), (4, 3, 5)) == ["drop"]
     assert _moves(g, (5, 4, 5), (5, 1, 6)) == ["drop"] and _moves(g, (5, 4, 5), (5, 6, 4)) == []
+    assert all(cost < 3 for moves in g.into for _, cost, kind in moves if KINDS[kind] == "drop")
     assert _moves(_ground({(5, 6): -1}), (5, 4, 5), (5, 0, 6)) == []
     # no stepping up under a ceiling two blocks above the feet
     low = _ground({(6, 5): 4})
@@ -1516,6 +1517,12 @@ def test_pathfind_moves():
     assert _moves(_ground(side | {(6, 5): 9, (6, 6): 3, (5, 6): 3}), (5, 4, 5), (6, 4, 6)) == []
     # two along and one out, the straight line walled off
     assert _moves(_ground(side | {(6, 5): 9, (7, 6): 3}), (5, 4, 5), (7, 4, 6)) == ["around"]
+    # Up a cliffside: the next ledge is a block higher, past a notch in the mountain
+    assert _moves(_ground(side | {(6, 5): 0, (7, 5): 4}), (5, 4, 5), (7, 5, 5)) == ["jump 1"]
+    assert _moves(_ground(side | {(6, 5): 0, (7, 6): 4}), (5, 4, 5), (7, 5, 6)) == ["jump 1"]
+    # no jump lands 3 lower (with the jump's own rise that is a fall of over 4), but one lands 2 lower
+    assert _moves(_ground(side | {(6, 5): 0, (7, 5): 0}), (5, 4, 5), (7, 1, 5)) == []
+    assert _moves(_ground(side | {(6, 5): 0, (7, 5): 1}), (5, 4, 5), (7, 2, 5)) == ["jump 1"]
     # a gap of 2 in open ground is jumped, a gap of 4 is not
     gap = {(x, z): 0 for x in (5, 6) for z in range(12)}
     assert _moves(_ground(gap), (4, 4, 5), (7, 4, 5)) == ["jump 2"]
@@ -1528,22 +1535,50 @@ def test_pathfind_routes():
     heights = {(x, z): 5 for x in range(8, 16) for z in range(16)} | {(7, 12): 4}
     ground = _ground(heights, size=(16, 12, 16))
     routes = ground.to(12, 6, 3)
-    start = ground.index(3, 4, 3)
+    start = ground.at(3, 4, 3)
     cells, kinds = routes.route(start)
     assert set(kinds) == {"walk", "step"} and kinds.count("step") == 2
-    assert ground.cell(cells[kinds.index("step") + 1]) == (7, 5, 12)
+    assert ground.xyz[cells[kinds.index("step") + 1]] == (7, 5, 12)
     # waypoints: a few, none further than SIGHT from the one before, the last one the goal
-    points = [ground.cell(i) for i in routes.target(start)]
+    points = [ground.xyz[i] for i in routes.target(start)]
     assert points[-1] == (12, 6, 3) and 3 <= len(points) <= 12
     for a, b in zip([(3, 4, 3)] + points, points):
         assert math.hypot(b[0] - a[0], b[2] - a[2]) <= SIGHT
     # the waypoints are fixed in the world: further along the route, the same ones are left
-    assert [ground.cell(i) for i in routes.target(cells[4])] == points[-len(routes.target(cells[4])):]
-    # every cell has a route (there is a way down from the top by dropping... there is not: 2 blocks is fine)
-    assert len(routes.cost) == len(ground.cells)
+    assert [ground.xyz[i] for i in routes.target(cells[4])] == points[-len(routes.target(cells[4])):]
+    # every cell has a route: down the face is a drop of 2
+    assert np.isfinite(routes.cost).all()
     # a pit 5 deep has no way out
     pit = _ground({(5, 5): 0}, default=5)
-    assert pit.index(5, 1, 5) not in pit.to(2, 6, 2).cost
+    assert pit.to(2, 6, 2).cost[pit.at(5, 1, 5)] == math.inf
+
+
+def test_fall_damage():
+    # a fall of up to 3 blocks does no harm; each whole block beyond costs a health point, as in the game
+    def fall(height, jump=False):
+        env = make(lambda env: env.fill(4, 5, 1, height + 1, 2, 3, STONE), size=(16, 40, 16))
+        env.pos, env.on_ground = [4.5, height + 1.0, 2.5], True
+        for tick in range(300):
+            _, _, terminated, _, info = env.step(act(env, forward=1, jump=jump and tick == 0))
+            if terminated or (env.on_ground and env.pos[1] < 1.5):
+                break
+        return info["health"], info["dead"]
+    assert fall(3) == (20, False) and fall(4) == (19, False) and fall(7) == (16, False)
+    # a jump rises 1.25 blocks first: off a 3-block edge that makes a fall of 4.25, off a 2-block edge 3.25
+    assert fall(3, jump=True) == (19, False) and fall(2, jump=True) == (20, False)
+    assert fall(23) == (0, True) and fall(22) == (1, False)
+    # the option off: no harm from any height
+    env = make(size=(16, 40, 16), fall_damage=False)
+    env.pos = [4.5, 30.0, 2.5]
+    for _ in range(100):
+        _, _, _, _, info = env.step(act(env))
+    assert info["health"] == 20 and env.on_ground
+    # each point lost costs the task's damage_penalty, once
+    env = make(size=(16, 40, 16), shaping="none")
+    env.pos, rewards = [4.5, 6.0, 2.5], []
+    for _ in range(40):
+        rewards.append(env.step(act(env))[1])
+    assert env.health == 18 and abs(sum(rewards) + 40 * env.step_penalty + 2 * env.task.damage_penalty) < 1e-9
 
 
 def test_terrain():
@@ -1552,7 +1587,7 @@ def test_terrain():
         blocks = make_terrain(rng, (40, 48, 40), style)
         assert blocks[:, 0].all() and not blocks[:, -8:].any()             # a floor everywhere, room above
         ground = Ground(blocks)
-        assert len(ground.cells) >= 1600                                    # somewhere to stand in every column
+        assert len(ground.xyz) >= 1600                                    # somewhere to stand in every column
     # an episode: same seed, same episode; other worlds for a test than for training
     env = MinecraftEnv(task="terrain", action_repeat=2, max_steps=600)
     first, _ = env.reset(seed=3)
@@ -1574,7 +1609,7 @@ def test_terrain():
     task = env.task
     cells, _ = task.routes.route(task.at)
     for i in cells[1:]:
-        x, y, z = task.ground.cell(i)
+        x, y, z = task.ground.xyz[i]
         env.pos, env.on_ground = [x + 0.5, float(y), z + 0.5], True
         task.update(env)
         assert task.at == i or task.done

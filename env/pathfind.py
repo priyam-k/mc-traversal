@@ -10,12 +10,15 @@ air at y and y + 1. A move goes from one cell to another:
     walk     to one of the 8 cells around, on the same level. A diagonal walk
              needs both corners it passes to be open.
     step     up one block to a cell around (a jump; it needs air above the head).
-    drop     down 1 to 3 blocks to a cell around, by walking off the edge.
+    drop     down 1 to 3 blocks to a cell around, by walking off the edge. 3 is
+             the furthest fall that does no harm.
     corner   a diagonal move with one of its two corners walled off, so the
              player has to hop past the open one: along a ledge, up or down.
     jump N   across N blocks of air (or of lower ground), straight or at an
-             angle, landing up to 1 block higher or 3 lower. The sizes allowed
-             are the ones the chain courses train (jump_between in tasks.py).
+             angle, landing up to 1 block higher or 2 lower: a jump rises 1.25
+             blocks first, so one that lands 3 lower is a fall of over 4, and
+             that hurts. The sizes allowed are otherwise the ones the chain
+             courses train (jump_between in tasks.py).
     around   2 blocks along and 1 across when the straight line is walled off
              but going out first, or in last, is not.
     neo N    past a wall N blocks long that stands in the straight line, through
@@ -26,10 +29,10 @@ for the moves a policy fails more often. The costs of the jumps are guesses
 until they are fitted to a policy's own attempts, as planner.py does for the
 courses.
 
-Ground(blocks) finds every cell and every move once. Ground.to(goal) then
-gives the cheapest route to the goal from every cell at once (one search,
+Ground(blocks) finds every cell and every move once. Ground.to(x, y, z) then
+gives the cheapest route to that goal from every cell at once (one search,
 backwards from the goal), so a player that ends up somewhere it was not sent
-has its new route already.
+has its new route already. Cells are known by their number in Ground.xyz.
 
 Waypoints. A policy is not told every cell of its route, only a point a few
 blocks on. Routes.target(cell) is that point for a player standing on the
@@ -51,7 +54,9 @@ import numpy as np
 from .mc_env import SOLID
 
 PAD = 5                         # blocks of padding around the world, so that no lookup needs a bounds check
+KINDS = ("walk", "step", "drop", "corner", "around", "jump 1", "jump 2", "jump 3", "neo 1", "neo 2")
 WALKS = ("walk", "step", "drop")
+WALK, STEP, DROP, HOP = 0, 1, 2, 3        # places in KINDS; a kind from HOP on needs a jump timed and aimed
 SIGHT = 6.0                     # furthest a waypoint is from a cell that is sent to it
 STRAIGHT = 0.75                 # how far a route may bend away from the line to its waypoint
 
@@ -76,7 +81,7 @@ def _templates():
     canonical = []
     for a, b in ((2, 0), (3, 0), (4, 0), (2, 1), (3, 1), (4, 1), (2, 2), (3, 2), (4, 2), (3, 3)):
         reach = math.hypot(a - 1, max(b - 1, 0))                    # air crossed: edge to edge, or corner to corner
-        rises = (1, 0, -1, -2, -3) if reach <= 2.25 else (0, -1, -2, -3)
+        rises = (1, 0, -1, -2) if reach <= 2.25 else (0, -1, -2)
         cols = _swept([(0.5, 0.5), (a + 0.5, b + 0.5)]) - {(0, 0), (a, b)}
         cost = 2.0 + math.hypot(a, b) + (1.0 if reach > 2.5 else 0.0)
         ways = [(f"jump {round(reach)}", rises, cost, sorted(cols))]
@@ -104,7 +109,11 @@ AROUND = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
 
 class Ground:
     """Every place to stand in a block world and every move between them.
-    Searches run backwards from a goal, so the moves are kept by where they end."""
+
+    xyz[i]     cell i: where the feet are
+    into[j]    the moves that end on cell j, as (cell it starts on, cost, place of its kind in KINDS).
+               Searches run backwards from a goal, so the moves are kept by where they end.
+    count      how many moves there are of each kind"""
 
     def __init__(self, blocks):
         X, Y, Z = blocks.shape
@@ -117,28 +126,24 @@ class Ground:
         stand = np.zeros_like(solid)
         stand[:, 1:-1] = solid[:, :-2] & ~solid[:, 1:-1] & ~solid[:, 2:]
         self._sx, self._sy = solid.shape[1] * solid.shape[2], solid.shape[2]
-        self._solid, self._stand = solid.tobytes(), stand.tobytes()        # one byte a cell: 1 or 0
-        self.cells = np.flatnonzero(stand.ravel()).tolist()
-        self._moves()
+        flat = np.flatnonzero(stand.ravel()).tolist()                      # where each cell is in the padded array
+        self._number = {f: i for i, f in enumerate(flat)}
+        self.xyz = [(f // self._sx - PAD, f % self._sx // self._sy - PAD, f % self._sy - PAD) for f in flat]
+        self._moves(solid.tobytes(), stand.tobytes(), flat)                # one byte a block: 1 or 0
 
-    def index(self, x, y, z):
-        return (x + PAD) * self._sx + (y + PAD) * self._sy + z + PAD
-
-    def cell(self, i):
-        x, rest = divmod(i, self._sx)
-        y, z = divmod(rest, self._sy)
-        return x - PAD, y - PAD, z - PAD
-
-    def standable(self, x, y, z):
+    def at(self, x, y, z):
+        """The number of the cell with the feet at (x, y, z), or None if that is no place to stand."""
         X, Y, Z = self.size
-        return 0 <= x < X and 0 <= z < Z and 0 <= y < Y + PAD - 1 and self._stand[self.index(x, y, z)]
+        if not (0 <= x < X and 0 <= z < Z and -PAD < y < Y + PAD - 1):
+            return None
+        return self._number.get((x + PAD) * self._sx + (y + PAD) * self._sy + z + PAD)
 
-    def _moves(self):
-        """self.into[j] = [(i, cost, kind)]: every move that ends on cell j. self.count: moves of each kind."""
-        solid, stand, sx, sy = self._solid, self._stand, self._sx, self._sy
-        into = self.into = {i: [] for i in self.cells}
-        self.count = {}
-        for i in self.cells:
+    def _moves(self, solid, stand, flat):
+        sx, sy, number = self._sx, self._sy, self._number
+        into = self.into = [[] for _ in flat]
+        count = [0] * len(KINDS)
+        corner, hops = KINDS.index("corner"), {kind: KINDS.index(kind) for kind in KINDS}
+        for src, i in enumerate(flat):
             moves, ways = [], 0
             head = not solid[i + 2 * sy]                                # room to jump
             for dx, dz in AROUND:
@@ -150,20 +155,20 @@ class Ground:
                     od = [not solid[d + l * sy] for l in range(4)]
                     if stand[n]:
                         if ob[0] and ob[1] and od[0] and od[1]:
-                            moves.append((n, 1.41, "walk"))
+                            moves.append((n, 1.41, WALK))
                         elif head and not solid[n + 2 * sy]:
                             for o, c in ((ob, b), (od, d)):
                                 if o[0] and o[1] and o[2] and not stand[c]:
-                                    moves.append((n, 2.5, "corner"))
+                                    moves.append((n, 2.5, corner))
                                     break
                     elif stand[n + sy]:
                         if head:
                             if ob[1] and ob[2] and od[1] and od[2]:
-                                moves.append((n + sy, 2.4, "step"))
+                                moves.append((n + sy, 2.4, STEP))
                             else:
                                 for o, c in ((ob, b), (od, d)):
                                     if o[1] and o[2] and o[3] and not stand[c + sy]:
-                                        moves.append((n + sy, 3.0, "corner"))
+                                        moves.append((n + sy, 3.0, corner))
                                         break
                     else:
                         for k in (1, 2, 3):
@@ -172,34 +177,34 @@ class Ground:
                             if stand[n - k * sy]:
                                 if not solid[n + sy]:
                                     if ob[0] and ob[1] and od[0] and od[1]:
-                                        moves.append((n - k * sy, 1.4 + 0.3 * k, "drop"))
+                                        moves.append((n - k * sy, 1.4 + 0.3 * k, DROP))
                                     else:
                                         for o, c in ((ob, b), (od, d)):
-                                            if o[0] and o[1] and not stand[c]:
-                                                moves.append((n - k * sy, 2.0 + 0.3 * k, "corner"))
+                                            if k < 3 and o[0] and o[1] and not stand[c]:
+                                                moves.append((n - k * sy, 2.0 + 0.3 * k, corner))
                                                 break
                                 break
                 elif stand[n]:
-                    moves.append((n, 1.0, "walk"))
+                    moves.append((n, 1.0, WALK))
                 elif stand[n + sy]:
                     if head:
-                        moves.append((n + sy, 2.0, "step"))
+                        moves.append((n + sy, 2.0, STEP))
                 elif not solid[n + sy]:
                     for k in (1, 2, 3):
                         if solid[n + (1 - k) * sy]:
                             break
                         if stand[n - k * sy]:
-                            moves.append((n - k * sy, 1.0 + 0.3 * k, "drop"))
+                            moves.append((n - k * sy, 1.0 + 0.3 * k, DROP))
                             break
                 # an easy way: on the level, a block up or a block down (and back)
                 if len(moves) > before:
-                    kind, cost = moves[-1][2], moves[-1][1]
-                    ways += kind in ("walk", "step") or (kind == "drop" and cost < 1.75)
+                    _, cost, kind = moves[-1]
+                    ways += kind in (WALK, STEP) or (kind == DROP and cost < 1.75)
             if ways < 8 and head:
                 # A jump is only looked for from a cell with no easy way out in some direction
                 for dx, dz, options in TEMPLATES:
                     n = i + dx * sx + dz
-                    for rise in (1, 0, -1, -2, -3):
+                    for rise in (1, 0, -1, -2):
                         if stand[n + rise * sy]:
                             break
                     else:
@@ -210,27 +215,32 @@ class Ground:
                     for kind, rises, cost, cols in options:
                         if rise in rises and not any(solid[i + cx * sx + cz + l * sy] for cx, cz in cols
                                                      for l in range(low, 3)):
-                            moves.append((n + rise * sy, cost + (1.0 if rise == 1 else 0.0), kind))
+                            moves.append((n + rise * sy, cost + (1.0 if rise == 1 else 0.0), hops[kind]))
                             break
             for j, cost, kind in moves:
-                into[j].append((i, cost, kind))
-                self.count[kind] = self.count.get(kind, 0) + 1
+                into[number[j]].append((src, cost, kind))
+                count[kind] += 1
+        self.count = {kind: n for kind, n in zip(KINDS, count) if n}
 
     def to(self, x, y, z):
-        return Routes(self, self.index(x, y, z))
+        return Routes(self, self.at(x, y, z))
 
 
 class Routes:
     """The cheapest route to one goal cell from every cell that has one.
+    Each of these is an array with a place for every cell of the Ground:
 
-    cost[i]    cost of the route from cell i (cells are Ground's indices)
-    next[i]    the cell its first move goes to, and kind[i] that move's kind
-    target(i)  the waypoint for a player standing on cell i, and the ones after it
-    left[i]    length of the line through those waypoints, from cell i to the goal"""
+    cost    cost of the route from the cell (infinite: there is none)
+    next    the cell its first move goes to
+    kind    that move's kind, as its place in KINDS
+    sent    the waypoint for a player standing on the cell
+    left    length of the line through the waypoints from the cell to the goal"""
 
     def __init__(self, ground, goal):
         self.ground, self.goal = ground, goal
-        cost, nxt, kind, order = {goal: 0.0}, {}, {}, []
+        n, xyz = len(ground.xyz), ground.xyz
+        cost, nxt, kind, order = [math.inf] * n, [-1] * n, [0] * n, []
+        cost[goal] = 0.0
         heap, into = [(0.0, goal)], ground.into
         while heap:
             d, j = heapq.heappop(heap)
@@ -238,46 +248,40 @@ class Routes:
                 continue
             order.append(j)
             for i, c, k in into[j]:
-                if d + c < cost.get(i, math.inf):
+                if d + c < cost[i]:
                     cost[i], nxt[i], kind[i] = d + c, j, k
                     heapq.heappush(heap, (d + c, i))
-        self.cost, self.next, self.kind = cost, nxt, kind
 
-        cell = ground.cell
-        sent, points, left = {goal: goal}, {goal}, {goal: 0.0}
+        sent, left, point = [-1] * n, [0.0] * n, [False] * n
+        sent[goal], point[goal] = goal, True
         for c in order[1:]:
             p = nxt[c]
-            if kind[c] not in WALKS:
-                points.add(p)
-            a = p if p in points else sent[p]
-            if a != p and not self._straight(c, a):
-                points.add(p)
-                a = p
+            if kind[c] >= HOP:
+                point[p] = True
+            a = p if point[p] else sent[p]
+            if a != p:
+                # is the route from c to a (walking, stepping and dropping only) close to the straight line?
+                (x0, _, z0), (x1, _, z1) = xyz[c], xyz[a]
+                far = math.hypot(x1 - x0, z1 - z0)
+                i, straight = p, far <= SIGHT
+                while straight and i != a:
+                    x, _, z = xyz[i]
+                    straight = abs((x - x0) * (z1 - z0) - (z - z0) * (x1 - x0)) <= STRAIGHT * far
+                    i = nxt[i]
+                if not straight:
+                    point[p] = True
+                    a = p
             sent[c] = a
-            left[c] = math.dist(cell(c), cell(a)) + left[a]
-        self.sent, self.left = sent, left
-
-    def _straight(self, c, a):
-        """Whether the route from c to a (walking, stepping and dropping only)
-        stays close to the straight line between them."""
-        cell = self.ground.cell
-        (x0, _, z0), (x1, _, z1) = cell(c), cell(a)
-        far = math.hypot(x1 - x0, z1 - z0)
-        if far > SIGHT:
-            return False
-        i = self.next[c]
-        while i != a:
-            x, _, z = cell(i)
-            if abs((x - x0) * (z1 - z0) - (z - z0) * (x1 - x0)) > STRAIGHT * far:
-                return False
-            i = self.next[i]
-        return True
+            left[c] = math.dist(xyz[c], xyz[a]) + left[a]
+        self.cost, self.left = np.array(cost, dtype=np.float32), np.array(left, dtype=np.float32)
+        self.next, self.sent = np.array(nxt, dtype=np.int32), np.array(sent, dtype=np.int32)
+        self.kind = np.array(kind, dtype=np.uint8)
 
     def target(self, i):
         """Waypoints from cell i to the goal, as cells."""
-        out = []
+        out, sent = [], self.sent
         while i != self.goal:
-            i = self.sent[i]
+            i = int(sent[i])
             out.append(i)
         return out
 
@@ -285,7 +289,7 @@ class Routes:
         """Every cell from i to the goal, and the kind of each move."""
         cells, kinds = [i], []
         while i != self.goal:
-            kinds.append(self.kind[i])
-            i = self.next[i]
+            kinds.append(KINDS[self.kind[i]])
+            i = int(self.next[i])
             cells.append(i)
         return cells, kinds

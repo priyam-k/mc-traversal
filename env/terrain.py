@@ -5,10 +5,12 @@ ground all the way across, made the way the game's own terrain looks at the
 scale of a player: a height for every column, and trees on top.
 
     hills      rolling ground, a block up or down at a time
-    mountain   a steep side, rising about a block per block in some direction.
-               Where that direction is not along x or z the side is a diagonal
-               staircase: ledges one block wide, columns that stick out of
-               them, corners to get around.
+    mountain   a mountainside rising in some direction, in stretches: benches,
+               slopes of a block per block, and faces of 2 or more per block
+               that cannot be climbed straight up. Where the direction is not
+               along x or z a face is a diagonal staircase: ledges one block
+               wide, columns that stick out of them, notches, corners to get
+               around. The way up a face is along it.
     cliffs     gentle ground cut into terraces 2 or 3 blocks high, with the
                uncut ground between them as the way up
     forest     gentle ground under oak trees, their tops close enough to cross
@@ -30,7 +32,7 @@ from collections import OrderedDict
 import numpy as np
 
 from .mc_env import AIR, STONE
-from .pathfind import Ground
+from .pathfind import HOP, KINDS, Ground, Routes
 from .tasks import Task
 
 STYLES = ("hills", "mountain", "cliffs", "forest")
@@ -73,9 +75,25 @@ def make_terrain(rng, size, style):
     rough = (_noise(rng, X, Z, rng.uniform(4, 6)) - 0.5) * rng.uniform(0.5, 2.0)
     trees = 0.0
     if style == "mountain":
-        angle, slope = rng.uniform(0, 2 * math.pi), rng.uniform(0.6, 1.3)
-        h = high * rng.uniform(0.3, 0.7) + slope * ((xs - X / 2) * math.cos(angle) + (zs - Z / 2) * math.sin(angle))
-        h = h + (_noise(rng, X, Z, rng.uniform(6, 10)) - 0.5) * rng.uniform(2, 6) + rough
+        angle = rng.uniform(0, 2 * math.pi)
+        along = (xs - X / 2) * math.cos(angle) + (zs - Z / 2) * math.sin(angle)       # blocks up the slope
+        along = along + (_noise(rng, X, Z, rng.uniform(7, 12)) - 0.5) * rng.uniform(3, 9)     # so the faces wander
+        # the rise along the slope, stretch by stretch
+        reach = math.hypot(X, Z) / 2 + 6
+        at, height, marks, heights = -reach, 0.0, [-reach], [0.0]
+        while at < reach:
+            length = rng.uniform(3, 8)
+            kind = rng.random()
+            slope = rng.uniform(0.1, 0.6) if kind < 0.35 else rng.uniform(0.8, 1.2) if kind < 0.6 else rng.uniform(1.5, 2.6)
+            at, height = at + length, height + slope * length
+            marks.append(at)
+            heights.append(height)
+        h = np.interp(along, marks, heights)
+        h = h - np.median(h) + high * rng.uniform(0.35, 0.65) + rough
+        # single columns a block higher or lower than their place on the slope
+        odd = rng.random((X, Z))
+        share = rng.uniform(0.0, 0.08)
+        h = h + (odd < share) - (odd > 1 - share)
         trees = 0.01 if rng.random() < 0.3 else 0.0
     else:
         amount = rng.uniform(1, 3) if style == "forest" else rng.uniform(3, 9)
@@ -100,22 +118,48 @@ def make_terrain(rng, size, style):
     return blocks
 
 
-_worlds = OrderedDict()         # (size, styles, weights, number) -> (style, blocks, Ground); the last KEPT used
+_worlds = OrderedDict()         # (size, styles, weights, number) -> World; the last KEPT used
 KEPT = 300
 
 
-def world(size, styles, weights, number):
-    """World `number` of the given make: always the same blocks. Finding a
-    world's moves takes several times longer than playing an episode in it, so
-    the worlds are numbered, drawn from a fixed set, and kept once made."""
-    key = (size, styles, None if weights is None else tuple(weights), number)
+class World:
+    """One world: its blocks, the places to stand in it, and a few goals, each
+    with the routes to it from everywhere (worked out the first time it is used)."""
+
+    def __init__(self, size, styles, weights, number, goals):
+        rng = np.random.default_rng(number)
+        self.style = styles[int(rng.choice(len(styles), p=weights))]
+        self.blocks = make_terrain(rng, size, self.style)
+        self.ground = Ground(self.blocks)
+        X, _, Z = size
+        inside = [i for i, (x, _, z) in enumerate(self.ground.xyz) if 2 <= x < X - 2 and 2 <= z < Z - 2]
+        self.goals = [inside[int(i)] for i in rng.integers(len(inside), size=goals)]
+        self._routes, self._starts = {}, {}
+
+    def routes(self, goal):
+        if goal not in self._routes:
+            self._routes[goal] = Routes(self.ground, goal)
+        return self._routes[goal]
+
+    def starts(self, goal, near, far):
+        """Cells with a route to the goal, between near and far blocks from it in a straight line."""
+        if (goal, near, far) not in self._starts:
+            xyz = np.array(self.ground.xyz)
+            apart = np.hypot(xyz[:, 0] - xyz[goal, 0], xyz[:, 2] - xyz[goal, 2])
+            self._starts[goal, near, far] = np.flatnonzero((apart >= near) & (apart <= far) & np.isfinite(self.routes(goal).cost))
+        return self._starts[goal, near, far]
+
+
+def world(size, styles, weights, number, goals=8):
+    """World `number` of the given make: always the same blocks and goals.
+    Finding a world's moves and routes takes many times longer than playing an
+    episode in it, so the worlds are numbered, drawn from a fixed set, and kept
+    once made."""
+    key = (size, styles, None if weights is None else tuple(weights), number, goals)
     if key in _worlds:
         _worlds.move_to_end(key)
         return _worlds[key]
-    rng = np.random.default_rng(number)
-    style = styles[int(rng.choice(len(styles), p=weights))]
-    blocks = make_terrain(rng, size, style)
-    _worlds[key] = (style, blocks, Ground(blocks))
+    _worlds[key] = World(size, styles, weights, number, goals)
     if len(_worlds) > KEPT:
         _worlds.popitem(last=False)
     return _worlds[key]
@@ -129,13 +173,17 @@ class TerrainTask(Task):
                environment is resized for the episode (env.resize).
     distance   least and most blocks from start to goal, in a straight line
     worlds     how many different worlds there are. An episode draws one of
-               them, then its own start and goal.
+               them, one of its goals (each world has `goals` of them), and
+               then a start.
     first      number of the first of those worlds. Worlds with other numbers
                are other worlds: test a policy on ones it was not trained on.
-    fall       falling further than this many blocks ends the episode as a
-               death. The game takes half a heart per block fallen beyond 3;
-               the planner never asks for a drop of more than 3.
+    hard       chance that the start is the one, of 6 drawn, whose route has
+               the most hops and jumps in it; otherwise the first drawn. Most
+               routes between two random cells are plain walking.
     reach      how close to the goal counts as there, standing on its level
+
+    Falls cost health as in the game (the environment's fall_damage); the
+    planner never asks for one that does.
 
     The episode also ends as a death if the player stands where no route leads
     to the goal (a pit).
@@ -144,46 +192,42 @@ class TerrainTask(Task):
     A move is made if the next cell the player stands on is closer to the goal
     by the route's cost than the one it left."""
 
-    def __init__(self, styles=STYLES, weights=None, size=(40, 48, 40), distance=(8, 22), worlds=256, first=0, fall=6, reach=0.8):
+    def __init__(self, styles=STYLES, weights=None, size=(40, 48, 40), distance=(8, 22), worlds=256, first=0, goals=8, hard=0.5, reach=0.8):
         self.styles, self.weights = tuple(styles), weights
         self.size, self.distance, self.worlds, self.first = tuple(size), distance, worlds, first
-        self.fall, self.reach, self.moves = fall, reach, {}
+        self.goals, self.hard, self.reach, self.moves = goals, hard, reach, {}
 
     def build(self, env, rng):
         env.resize(self.size)
         X, Y, Z = self.size
         near, far = self.distance
-        starts = None
-        while not starts:
-            number = self.first + int(rng.integers(self.worlds))
-            self.style, self.blocks, ground = world(self.size, self.styles, self.weights, number)
-            self.ground = ground
-            for _ in range(4):
-                goal = ground.cells[int(rng.integers(len(ground.cells)))]
-                gx, gy, gz = ground.cell(goal)
-                if not (2 <= gx < X - 2 and 2 <= gz < Z - 2):
-                    continue
-                routes = ground.to(gx, gy, gz)
-                starts = [i for i in routes.cost if near <= math.hypot(ground.cell(i)[0] - gx, ground.cell(i)[2] - gz) <= far]
-                if starts:
-                    break
-        start = starts[int(rng.integers(len(starts)))]
+        starts = ()
+        while not len(starts):
+            made = world(self.size, self.styles, self.weights, self.first + int(rng.integers(self.worlds)), self.goals)
+            goal = made.goals[int(rng.integers(len(made.goals)))]
+            starts = made.starts(goal, near, far)
+        self.style, self.blocks, self.ground = made.style, made.blocks, made.ground
+        routes, ground = made.routes(goal), made.ground
+        drawn = [int(starts[i]) for i in rng.integers(len(starts), size=6)]
+        start = drawn[0]
+        if rng.random() < self.hard:
+            def hops(i):
+                kinds = routes.kind[routes.route(i)[0][:-1]]
+                return (kinds >= HOP).sum() + 0.25 * (kinds == 1).sum()
+            start = max(drawn, key=hops)
         env.blocks[:] = self.blocks
         self.routes, self.at, self.done, self.stranded = routes, start, False, False
         self.route_kinds = routes.route(start)[1]
-        x, y, z = ground.cell(start)
-        env.goal = (gx, gy, gz)
+        x, y, z = ground.xyz[start]
+        env.goal = ground.xyz[goal]
         env.pos = [x + 0.5, float(y), z + 0.5]
         env.yaw = float(rng.uniform(-180, 180))
         self._send(env)
-        self._base = max(self._far(env), routes.left[start] + 1.0)
+        self._base = max(self._far(env), float(routes.left[start]) + 1.0)
 
     def _send(self, env):
-        ground = self.ground
-        env.waypoints = [(x + 0.5, float(y), z + 0.5) for x, y, z in map(ground.cell, self.routes.target(self.at))]
-        if not env.waypoints:                       # standing on the goal cell
-            x, y, z = ground.cell(self.at)
-            env.waypoints = [(x + 0.5, float(y), z + 0.5)]
+        xyz = self.ground.xyz
+        env.waypoints = [(xyz[i][0] + 0.5, float(xyz[i][1]), xyz[i][2] + 0.5) for i in self.routes.target(self.at) or [self.at]]
         env.waypoint_index = 0
 
     def _standing(self, env):
@@ -192,16 +236,14 @@ class TerrainTask(Task):
         best = None
         for cx in {math.floor(x), math.floor(x - 0.3), math.floor(x + 0.3)}:
             for cz in {math.floor(z), math.floor(z - 0.3), math.floor(z + 0.3)}:
-                if self.ground.standable(cx, y, cz):
+                cell = self.ground.at(cx, y, cz)
+                if cell is not None:
                     d = abs(cx + 0.5 - x) + abs(cz + 0.5 - z)
                     if best is None or d < best[0]:
-                        best = (d, self.ground.index(cx, y, cz))
+                        best = (d, cell)
         return None if best is None else best[1]
 
     def update(self, env):
-        if env.fall_distance > self.fall:
-            env.dead = True
-            return
         if not env.on_ground or self.done:
             return
         gx, gy, gz = env.goal
@@ -212,24 +254,30 @@ class TerrainTask(Task):
         if here is None or here == self.at:
             return
         cost = self.routes.cost
-        if self.at in self.routes.kind:
-            made = here in cost and cost[here] < cost[self.at]
-            self.moves.setdefault(self.routes.kind[self.at], [0, 0])[0 if made else 1] += 1
-        if here not in cost:
+        self.moves.setdefault(self.planned(), [0, 0])[0 if cost[here] < cost[self.at] else 1] += 1
+        if cost[here] == math.inf:
             self.stranded = env.dead = True
             return
         self.at = here
         self._send(env)
 
+    def planned(self):
+        """The kind of the move the player is sent to make from where it stands."""
+        return KINDS[self.routes.kind[self.at]]
+
     def potential(self, env):
-        target = self.routes.sent.get(self.at, self.at)
-        return self._base - (math.dist(env.pos, env.waypoints[0]) + self.routes.left[target])
+        return self._base - (math.dist(env.pos, env.waypoints[0]) + float(self.routes.left[self.routes.sent[self.at]]))
 
     def finished(self, env):
         return self.done
 
+    def _far(self, env):
+        # as for a course world (32 x 8 x 32), though this one is bigger: the size of the potential sets
+        # what standing still costs (see Task._far), and that should be the same on a hill as on a course
+        return math.hypot(32, 8, 32)
+
     def respawn_point(self, env):
-        x, y, z = self.ground.cell(self.at)
+        x, y, z = self.ground.xyz[self.at]
         return (x + 0.5, float(y), z + 0.5)
 
     def info(self, env):
