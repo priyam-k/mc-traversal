@@ -43,6 +43,8 @@ parser.add_argument("--decisions", type=int, default=150_000, help="states kept 
 parser.add_argument("--steps", type=int, default=4000, help="gradient steps per round, on batches of 1024 states")
 parser.add_argument("--lr", type=float, help="default: 1e-4 for a copy of the teacher, 3e-4 for a new network")
 parser.add_argument("--threads", type=int, default=4)
+parser.add_argument("--device", default="cpu", help="where the fitting is done: cpu, cuda, cuda:1, mps. "
+                                                    "Playing stays on the CPU, where small batches are quicker")
 parser.add_argument("--seed", type=int, default=0)
 args = parser.parse_args()
 
@@ -159,11 +161,13 @@ def play(decisions, student_plays):
 def fit(states, wanted, worth, steps):
     """Fit the student to the teacher's answers: KL divergence from the teacher's chances to the
     student's, summed over the key groups, plus a little of the squared error on the value."""
+    student.policy.to(args.device)
     optimizer = torch.optim.Adam(student.policy.parameters(), lr=lr)
     for _ in range(steps):
         rows = rng.integers(len(states), size=1024)
-        obs = torch.as_tensor(states[rows].astype(np.float32))
-        target, value_target = torch.as_tensor(wanted[rows]), torch.as_tensor(worth[rows])
+        obs = torch.as_tensor(states[rows].astype(np.float32), device=args.device)
+        target = torch.as_tensor(wanted[rows], device=args.device)
+        value_target = torch.as_tensor(worth[rows], device=args.device)
         logits, values = outputs(student.policy, obs)
         apart = 0.0
         for mine, theirs in zip(torch.tensor_split(logits, splits, dim=1), torch.tensor_split(target, splits, dim=1)):
@@ -175,6 +179,7 @@ def fit(states, wanted, worth, steps):
         optimizer.step()
     with torch.no_grad():                           # on the last batch
         same = (likeliest(logits) == likeliest(target)).all(dim=1).float().mean()
+    student.policy.to("cpu")
     return apart.item(), value_loss.item(), same.item()
 
 
