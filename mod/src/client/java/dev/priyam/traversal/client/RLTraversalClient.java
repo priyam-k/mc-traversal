@@ -328,23 +328,23 @@ public class RLTraversalClient implements ClientModInitializer {
 
 	private void renderWaypoints(Minecraft client) {
 		for (int i = 0; i < waypoints.size(); i++) {
-			GizmoStyle style = GizmoStyle.stroke(ARGB.color(255,255,255));
+			int color = ARGB.color(255,255,255);
 			if (i < waypointStatus) { // already completed
-				style = GizmoStyle.stroke(ARGB.color(0, 255, 0));
+				color = ARGB.color(0, 255, 0);
 			} else if (i == waypoints.size()-1) { // goal
-				style = GizmoStyle.stroke(ARGB.color(252, 3, 236));
+				color = ARGB.color(252, 3, 236);
 			} else if (i == waypointStatus) { // next target
-				style = GizmoStyle.stroke(ARGB.color(252,186,3));
+				color = ARGB.color(252,186,3);
 			} else if (i == waypointStatus+1) { // n+1 target
-				style = GizmoStyle.stroke(ARGB.color(0,0,255));
+				color = ARGB.color(0,0,255);
 			}
-			Gizmos.cuboid(waypoints.get(i), style);
+			Gizmos.cuboid(waypoints.get(i), GizmoStyle.stroke(color));
 			Gizmos.billboardTextOverBlock(
 					String.format("%d", i),
 					waypoints.get(i),
-					2,
-					-1,
-					1
+					0,
+					color,
+					0.5f
 			);
 		}
 	}
