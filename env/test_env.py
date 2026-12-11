@@ -13,7 +13,7 @@ from gymnasium.utils.env_checker import check_env
 
 from .demo import Demo, to_local, to_world
 from .mc_env import AIR, DIAMOND, FINE_TURN_BINS, HEAD_SIZE, LAVA, RESTING_VY, STONE, MinecraftEnv
-from .pathfind import KINDS, SIGHT, Ground, plan
+from .pathfind import KINDS, SIGHT, Explorer, Ground, plan
 from .tasks import CORNER, TASKS, ChainTask, Task, jump_between
 from .terrain import STYLES, make_terrain
 
@@ -1570,6 +1570,58 @@ def test_plan():
     blocks[4:, 0, :] = STONE
     points, _ = plan(blocks, (4.2, 3.0, 3.5), (3.5, 3.0, 9.5))
     assert points[-1] == (3.5, 3.0, 9.5)
+
+
+def test_explorer():
+    # flat ground with a dead end on the straight line to the goal: a pocket of walls, open towards the player
+    world = np.zeros((48, 12, 24), dtype=np.int8)
+    world[:, :3] = STONE                                    # feet at 3
+    world[20, 3:6, 4:21] = STONE                            # the back of the pocket
+    world[14:21, 3:6, 4] = STONE                            # and its two sides; the ways round are at z < 4 and z > 20
+    world[14:21, 3:6, 20] = STONE
+    shift = (-100, 60, 200)                                 # the game's coordinates are not the array's
+
+    def box(x, z):
+        """The 17 x 12 x 17 blocks around a player, wall beyond the world, and where its corner is in the game."""
+        out = np.full((17, 12, 17), STONE, dtype=np.int8)
+        xs, zs = np.arange(x - 8, x + 9), np.arange(z - 8, z + 9)
+        ok = ((xs >= 0) & (xs < 48))[:, None, None] & ((zs >= 0) & (zs < 24))[None, None, :]
+        got = world[np.clip(xs, 0, 47)[:, None, None], np.arange(12)[None, :, None], np.clip(zs, 0, 23)[None, None, :]]
+        return np.where(ok, got, out), (x - 8 + shift[0], shift[1], z - 8 + shift[2])
+
+    # plan() alone walks into the pocket and has nowhere to go on to
+    assert plan(box(19, 12)[0], (8.5, 3.0, 8.5), (29.5, 3.0, 8.5)) == ([], False)
+
+    goal = (40.5 + shift[0], 3.0 + shift[1], 12.5 + shift[2])
+    explorer, feet, states = Explorer(goal), (4.5 + shift[0], 3.0 + shift[1], 12.5 + shift[2]), []
+    for _ in range(200):
+        explorer.see(*box(math.floor(feet[0]) - shift[0], math.floor(feet[2]) - shift[2]))
+        points, state = explorer.plan(feet)
+        states.append(state)
+        if not points:
+            break
+        feet = points[0]                                    # the player gets to each waypoint it is sent to
+    assert feet == goal and states[0] == "exploring" and states[-1] == "goal" and "stuck" not in states
+    assert explorer.plan((feet[0], feet[1] + 0.4, feet[2])) == ([], "air")
+    # it found its way by remembering: planning over only what is near, or over everything, comes to the same end
+    near = Explorer(goal, radius=11)
+    feet = (4.5 + shift[0], 3.0 + shift[1], 12.5 + shift[2])
+    for _ in range(300):
+        near.see(*box(math.floor(feet[0]) - shift[0], math.floor(feet[2]) - shift[2]))
+        points, state = near.plan(feet)
+        if not points:
+            break
+        feet = points[0]
+    assert feet == goal and state == "goal"
+
+    # a room with no way out: once all of it has been seen there is nothing left to try
+    room = np.zeros((17, 12, 17), dtype=np.int8)
+    room[:, :3] = STONE
+    room[5:12, 3:8, 5:12] = STONE
+    room[6:11, 3:8, 6:11] = AIR
+    shut = Explorer((30.5, 3.0, 8.5))
+    shut.see(room, (0, 0, 0))
+    assert shut.plan((8.5, 3.0, 8.5)) == ([], "stuck")
 
 
 def test_fall_damage():
