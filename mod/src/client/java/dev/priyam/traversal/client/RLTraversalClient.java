@@ -56,7 +56,8 @@ public class RLTraversalClient implements ClientModInitializer {
 	private BufferedWriter policyOut;
 
 	private ArrayList<BlockPos> waypoints = new ArrayList<>();
-	private int waypointStatus = 0;
+	private int waypointReached = 0;
+	private String waypointStatus = "";
 	private boolean waypointsFromServer = false;
 	private BlockPos goalWaypoint;
 	private KeyMapping addWaypointKey;
@@ -120,7 +121,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		client.options.sprintWindow().set(0);
 
 		// reset waypoint counter
-		this.waypointStatus = 0;
+		this.waypointReached = 0;
 
 		// everything succeeded and policy mode is active!
 		LOGGER.info("Enabled policy mode and connected to policySocket successfully!");
@@ -316,10 +317,16 @@ public class RLTraversalClient implements ClientModInitializer {
 					reply.get("sprint").getAsBoolean()
 			));
 
-			// get waypoint status
-			waypointStatus = reply.get("reached").getAsInt();
-			// reached final waypoint
-			if (waypointStatus >= waypoints.size()) {
+			// get waypoint reached and status
+			waypointReached = reply.get("reached").getAsInt();
+			waypointStatus = reply.get("status").getAsString();
+
+			// nothing more for it to do
+			if (waypointStatus.equals("arrived")
+					|| waypointStatus.equals("no goal")
+					|| waypointStatus.equals("no way on from here")
+					|| waypointStatus.equals("no waypoints")
+			) {
 				disablePolicyMode(client);
 			}
 
@@ -379,13 +386,13 @@ public class RLTraversalClient implements ClientModInitializer {
 
 		for (int i = 0; i < waypoints.size(); i++) {
 			int color = ARGB.color(255,255,255);
-			if (i < waypointStatus) { // already completed
+			if (i < waypointReached) { // already completed
 				color = ARGB.color(0, 255, 0);
 			} else if (i == waypoints.size()-1) { // goal
 				color = ARGB.color(252, 3, 236);
-			} else if (i == waypointStatus) { // next target
+			} else if (i == waypointReached) { // next target
 				color = ARGB.color(252,186,3);
-			} else if (i == waypointStatus+1) { // n+1 target
+			} else if (i == waypointReached +1) { // n+1 target
 				color = ARGB.color(0,0,255);
 			}
 			Gizmos.cuboid(waypoints.get(i), GizmoStyle.stroke(color));
@@ -661,9 +668,9 @@ public class RLTraversalClient implements ClientModInitializer {
 
 					String overlayMsg;
 					if (pitchLocked) {
-						overlayMsg = "Waypoint %d of %d - pitch locked".formatted(waypointStatus, waypoints.size());
+						overlayMsg = "Waypoint %d of %d - pitch locked - %s".formatted(waypointReached, waypoints.size(), waypointStatus);
 					} else {
-						overlayMsg = "Waypoint %d of %d".formatted(waypointStatus, waypoints.size());
+						overlayMsg = "Waypoint %d of %d - %s".formatted(waypointReached, waypoints.size(), waypointStatus);
 					}
 					client.player.sendOverlayMessage(
 							Component.literal(overlayMsg)
