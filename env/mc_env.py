@@ -41,10 +41,18 @@ SNEAKING follows the game's own code (checked against the 26.3 client):
   - The player stays crouched after the key is released for as long as there
     is no room to stand.
 
+SPRINT AND WALLS follow the game's own code too (26.3 client,
+LocalPlayer.isHorizontalCollisionMinor and shouldStopRunSprinting): running
+into a block stops a sprint on the next tick, unless the hit was a glancing
+one. A hit is glancing ("minor") when the way the player actually moved that
+tick, after being stopped on one axis, is within 8 degrees of the way the
+movement keys point. Sliding along a wall while holding into it only
+slightly keeps the sprint; so does clipping a corner. minor_collision=False
+gives the older rule here, where any contact stopped it.
+
 Left out or simplified: hunger, fall damage, status effects, slabs
-and stairs (so no step-up), non-default block slipperiness, the game's
-sine lookup table, and the 8-degree "minor collision" rule (here any wall
-contact stops a sprint). Lava ends the episode instead of doing damage.
+and stairs (so no step-up), non-default block slipperiness and the game's
+sine lookup table. Lava ends the episode instead of doing damage.
 """
 
 from __future__ import annotations
@@ -82,8 +90,11 @@ AIR_FRICTION = 0.91
 INPUT_SCALE = 0.98
 SNEAK_INPUT = 0.3              # movement keys count this much while sneaking
 EDGE_STEP = 0.05               # a sneaking move is cut back in steps of this size
+SAFE_FALL = 3.0                # blocks fallen without harm; each whole block beyond costs one health point (half a heart)
+MAX_HEALTH = 20
 STEP_HEIGHT = 0.6              # ground this close below the feet counts as "an edge to stay on"
 MOMENTUM_CUTOFF = 0.003        # smaller speeds are set to zero
+MINOR_COLLISION = 0.13962634   # radians (8 degrees): a wall hit at less than this off the keys' direction keeps a sprint
 RESTING_VY = -GRAVITY * DRAG_Y  # vertical speed of a player standing still
 EPS = 1e-6
 
@@ -118,6 +129,8 @@ class MinecraftEnv(gym.Env):
         gamma=0.99,
         step_penalty=None,
         lava="shown",
+        minor_collision=True,
+        fall_damage=True,
         render_mode=None,
         task_kwargs=None,
     ):
@@ -155,6 +168,15 @@ class MinecraftEnv(gym.Env):
         step_penalty  cost of each decision, instead of the task's own (0.01).
                       Halve it along with action_repeat to keep the cost of
                       a second the same.
+        minor_collision  True: a glancing wall hit does not stop a sprint, as in
+                      the game (see SPRINT AND WALLS above). False: any wall
+                      hit does, which is what policies trained before this
+                      option existed learned on.
+        fall_damage   True: a fall of more than 3 blocks takes health, one point
+                      (half a heart) for each whole block beyond 3, as in the
+                      game, and the player dies when its 20 points are gone.
+                      Each point lost also costs the task's damage_penalty.
+                      The health is not part of the observation.
         lava          how the block grid shows lava.
                       "shown": as -1, in the same cells that hold 1 for solid.
                       "hidden": as air. Lava only ever lies on the world's
@@ -183,7 +205,7 @@ class MinecraftEnv(gym.Env):
         if lava not in ("shown", "hidden", "channel"):
             raise ValueError("lava must be 'shown', 'hidden' or 'channel'")
 
-        self.size = tuple(size)
+        self.size = self._own_size = tuple(size)
         self.action_repeat = action_repeat
         self.max_steps = max_steps
         self.turn_bins = tuple(float(b) for b in turn_bins)
@@ -196,6 +218,8 @@ class MinecraftEnv(gym.Env):
         self.shaping = shaping
         self.gamma = gamma
         self.lava = lava
+        self.minor_collision = minor_collision
+        self.fall_damage = fall_damage
         self.render_mode = render_mode
         self.task = make_task(task, **(task_kwargs or {}))
         self.step_penalty = self.task.step_penalty if step_penalty is None else step_penalty
@@ -234,9 +258,11 @@ class MinecraftEnv(gym.Env):
         self.sneaking = False           # crouched; follows the sneak key one tick late
         self.height = PLAYER_HEIGHT     # 1.8 standing, 1.5 crouched
         self.fall_distance = 0.0        # blocks fallen since last on the ground
-        self.hit_wall = False           # ran into a block sideways last tick
+        self.hit_wall = False           # ran into a block sideways last tick, squarely enough to stop a sprint
         self.jump_delay = 0
         self.dead = False
+        self.health = MAX_HEALTH        # health points, two to a heart; only falls take any away
+        self.hurt = 0                   # health points lost during the current decision
         self.goal = (0, 0, 0)           # block the task is about
         self.waypoints = []             # points to pass in order, if the task sets any
         self.waypoint_index = 0         # the one being headed for
@@ -245,6 +271,13 @@ class MinecraftEnv(gym.Env):
         self.mine_progress = 0
         self.steps = 0
         self._state_placed = False      # a task put a whole player state in place (set_player_state)
+
+    def resize(self, size):
+        """Give the world another size, empty, for this episode. For a task's
+        build(), when its world does not fit the size the environment was made
+        with (TerrainTask); reset() puts that size back before the next build."""
+        self.size = tuple(size)
+        self.blocks = np.zeros(self.size, dtype=np.int8)
 
     def in_bounds(self, x, y, z):
         X, Y, Z = self.size
@@ -322,10 +355,14 @@ class MinecraftEnv(gym.Env):
 
     def _move(self, axis, d):
         """Move along one axis and stop at the first solid block; returns True
-        if it hit one. Speeds stay under one block per tick in these small
-        worlds, so the block hit is the one containing the leading face."""
+        if it hit one. The block hit is taken to be the one containing the
+        leading face, which holds for a move of under a block. A longer one (a
+        fall of more than about 8 blocks gets that fast) is made in parts."""
         if d == 0.0:
             return False
+        if abs(d) > 0.9:
+            parts = math.ceil(abs(d) / 0.9)
+            return any(self._move(axis, d / parts) for _ in range(parts))
         p = self.pos
         p[axis] += d
         if not self._collides(*p):
@@ -410,6 +447,8 @@ class MinecraftEnv(gym.Env):
                 v[2] += c * SPRINT_JUMP_BOOST
             self.jump_delay = JUMP_COOLDOWN
 
+        # Movement keys, as in the 26.3 client (LocalPlayer.modifyInput). Its applyInput
+        # skips LivingEntity.applyInput's second 0.98 for the player being controlled.
         # Movement keys. Each input is scaled by 0.98; the pair is only
         # shortened to length 1 when it is longer than that, so a diagonal
         # (W plus A or D) ends up 2% stronger than W alone.
@@ -436,7 +475,7 @@ class MinecraftEnv(gym.Env):
             dx, dz = self._back_off_from_edge(dx, dz)
 
         # Move: up/down first, then the larger of the two sideways moves
-        y_before = self.pos[1]
+        x_before, y_before, z_before = self.pos
         self.on_ground = False
         self._move(1, v[1])
         if abs(dx) < abs(dz):
@@ -446,10 +485,24 @@ class MinecraftEnv(gym.Env):
             hit_x = self._move(0, dx)
             hit_z = self._move(2, dz)
         self.hit_wall = hit_x or hit_z
-        if self.on_ground:
-            self.fall_distance = 0.0
-        elif self.pos[1] < y_before:
+        if self.hit_wall and self.minor_collision:
+            # The game's test: the angle between where the keys point and where the player went
+            key_x, key_z = strafe * c - forward * s, forward * c + strafe * s
+            went_x, went_z = self.pos[0] - x_before, self.pos[2] - z_before
+            keys, went = key_x * key_x + key_z * key_z, went_x * went_x + went_z * went_z
+            if keys >= 1e-5 and went >= 1e-5:
+                cosine = (key_x * went_x + key_z * went_z) / math.sqrt(keys * went)
+                self.hit_wall = math.acos(max(-1.0, min(1.0, cosine))) >= MINOR_COLLISION
+        # As in the 26.3 client (Entity.checkFallDamage, LivingEntity.calculateFallDamage): the way down is
+        # added up every tick, the one it lands on included, and counted from the top of a jump
+        if self.pos[1] < y_before:
             self.fall_distance += y_before - self.pos[1]
+        if self.on_ground:
+            if self.fall_damage:
+                harm = max(0, math.floor(self.fall_distance + 1e-6 - SAFE_FALL))
+                self.health -= harm
+                self.hurt += harm
+            self.fall_distance = 0.0
 
         # Gravity and friction, using the ground state from before the move
         v[1] = (v[1] - GRAVITY) * DRAG_Y
@@ -461,7 +514,7 @@ class MinecraftEnv(gym.Env):
         self.sneaking = sneak or (self.sneaking and self._collides(*self.pos, height=PLAYER_HEIGHT))
         self.height = SNEAK_HEIGHT if self.sneaking else PLAYER_HEIGHT
 
-        if self._touches(LAVA) or self.pos[1] < -2.0:
+        if self._touches(LAVA) or self.pos[1] < -2.0 or self.health <= 0:
             self.dead = True
             return
 
@@ -646,6 +699,8 @@ class MinecraftEnv(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if self.size != self._own_size:
+            self.resize(self._own_size)
         self.blocks[:] = AIR
         self._reset_state()
         self.task.build(self, self.np_random)   # sets blocks, pos, yaw, goal
@@ -675,6 +730,7 @@ class MinecraftEnv(gym.Env):
         self.height, self.fall_distance = PLAYER_HEIGHT, 0.0
         self.hit_wall, self.jump_delay = False, 0
         self.dead = False
+        self.health, self.hurt = MAX_HEALTH, 0
         self.steps = 0
         self._phi = self.task.potential(self)
         return self._get_obs()
@@ -708,6 +764,7 @@ class MinecraftEnv(gym.Env):
         jump, sprint, sneak = bool(a[2]), bool(a[3]), bool(a[4])
         attack, use = bool(a[5]), bool(a[6])
         turn, look = self.turn_bins[a[7]], self.turn_bins[a[8]]
+        self.hurt = 0
         for t in range(self.action_repeat):
             # A held right click places one block per decision, not one per tick
             self._tick(turn, look, forward, strafe, jump, sprint, sneak, attack, use and t == 0)
@@ -718,6 +775,8 @@ class MinecraftEnv(gym.Env):
 
         terminated, success, bonus = self.task.outcome(self)
         reward = bonus - self.step_penalty
+        if not self.dead:
+            reward -= self.hurt * self.task.damage_penalty
         if not terminated and self.shaping != "none":
             phi = self.task.potential(self)
             discount = self.gamma if self.shaping == "discounted" else 1.0
@@ -731,6 +790,7 @@ class MinecraftEnv(gym.Env):
             "is_success": bool(success),
             "distance": self.horizontal_distance_to_goal(),
             "dead": self.dead,
+            "health": self.health,
             **self.task.info(self),
         }
 

@@ -18,7 +18,18 @@ parkour between them. A Fabric mod runs the policy in the real game.
 - `blockplan.py` — the same from the blocks alone: finds the surfaces and the moves on offer in a block array, and prices a move with a small network that reads a height map of the ground around it
 - `clone.py` — cloning term: nudges the policy toward the demo's keys at the points the curriculum has not reached yet
 - `widen.py` — gives a trained policy the lava channel (`lava="channel"`: lava in a grid of its own) with weights of zero, so it starts out playing exactly as it does with lava hidden
+- `anchor.py` — replay anchor (the cloning half of CLEAR): keeps states from the starting policy's play and pulls the policy back toward what it did in them, so PPO does not wear away rare skills
 - `warmup.py` — critic warm-up: trains the value estimate alone for a while before PPO may change a policy it did not train
+- `spread.py` — worlds spread over several processes, for `train.py --processes`
+- `strays.py` — where stray blocks can go on a course without changing how it is played
+- `ignore.py` — teaches a policy to ignore strays by cloning: the student plays with them, the teacher answers as if they were not there
+- `convnet.py` — a policy network that reads the block grid through 3D filters (`ignore.py --student conv`)
+- `clutter.py` — tests a policy on what training never showed it: stray blocks its own path never comes near, solid ground under a course in place of lava, and open ground (flat, single steps, a long ledge, hills)
+- `env/terrain.py` — natural ground (hills, a mountainside, terraces, forest) and the task of crossing it to a goal; worlds are numbered, so a policy can be tested on ones it was not trained on
+- `env/pathfind.py` — routes over any block world, cell by cell: walking, stepping up, dropping, jumps, and the hops around corners a mountainside needs; gives the waypoints for a route, from wherever the player stands
+- `terrain_eval.py` — how a policy does on natural ground: by kind of world, how its episodes end, and by kind of move
+- `env/batch.py` — the simulator for thousands of players at once, as tensors (terrain only so far); `batch_check.py` compares it with `env/mc_env.py`, key for key
+- `batch_train.py` — PPO on the batched simulator
 - `dagger.py` — merges trained policies into one new network of any size: the student plays, each course's teacher says what it would have done
 
 ## Plan
@@ -44,7 +55,7 @@ uv run train.py --task neo3back --ticks 2 --turn fine --gamma 0.995 --step-penal
 uv run train.py --task mixsprawl --init ppo_mix_2t_fine_seed0 --ticks 2 --turn fine --gamma 0.995 --step-penalty 0.005   # diagonals, and sprawl courses on random routes
 uv run dagger.py --name merged_256_seed0 --width 256   # one network from a generalist and the neo specialist
 uv run widen.py merged_256_seed0 merged_256_ch_seed0   # the same policy with lava in a channel of its own; train on with --init
-uv run train.py --task mixall --init merged_256_ch_seed0 --back-start 0 --sharpen 2 --critic-warmup 500000 --lr 1e-4 --target-kl 0.02 --envs 32 --batch-size 256 --gamma 0.995   # PPO on from a merged policy
+uv run train.py --task mixall --init merged_256_ch_seed0 --back-start 0 --sharpen 2 --critic-warmup 500000 --lr 1e-4 --target-kl 0.02 --anchor-steps 64 --envs 32 --batch-size 256 --gamma 0.995   # PPO on from a merged policy
 uv run plan_eval.py ppo_mix_2t_fine_seed0             # fit a route planner to a policy and test it on sprawl courses
 uv run plan_eval.py ppo_mix_2t_fine_seed0 --task scatter   # the same on scatter courses: platforms in every direction, two separate routes or more
 uv run plan_eval.py ppo_mixscatter_seed0 --task scatter --model blocks --graph blocks --fit-courses 8000   # plan from the blocks alone
