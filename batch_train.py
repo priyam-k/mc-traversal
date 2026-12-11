@@ -53,6 +53,9 @@ parser.add_argument("--anchor-states", type=int, default=100_000)
 parser.add_argument("--anchor-task", default="mixall", help="courses the anchor's states come from, played in the ordinary simulator")
 parser.add_argument("--worlds", type=int, default=256, help="terrain worlds in the pool; 256 is TerrainTask's")
 parser.add_argument("--save-every", type=int, default=0, help="also save the model every this many decisions")
+parser.add_argument("--sight", type=float, default=None, help="furthest a waypoint is placed (default: as the starting run, else pathfind.SIGHT)")
+parser.add_argument("--straight", type=float, default=None,
+                    help="how far a route may bend from the line to its waypoint (default: as the starting run, else pathfind.STRAIGHT)")
 args = parser.parse_args()
 
 if __name__ == "__main__":
@@ -63,7 +66,8 @@ if __name__ == "__main__":
         "the batched simulator only has the front grid, turned to the player, with lava in its own grid"
     gamma = args.gamma or env_options.get("gamma", 0.99)
     env_options["gamma"] = gamma
-    run_options.save(args.name, "terrain", env_options, init=args.init)
+    waypoints = run_options.place_waypoints(args.init, args.sight, args.straight)
+    run_options.save(args.name, "terrain", env_options, init=args.init, waypoints=waypoints)
 
     model = PPO.load(f"runs/{args.init}/model", device=args.device)
     model.set_logger(configure(None, []))           # the anchor writes its numbers here; they are printed below
@@ -77,7 +81,8 @@ if __name__ == "__main__":
     batch = BatchTerrain.of(task, range(task.first, task.first + task.worlds), args.players, device=device, seed=args.seed,
                             action_repeat=env_options.get("action_repeat", 4), max_steps=env_options.get("max_steps", 300),
                             turn_bins=env_options["turn_bins"], gamma=gamma, step_penalty=env_options.get("step_penalty", 0.01))
-    print(f"{task.worlds} worlds and {len(batch.cost):,} routes ready after {time.time() - started:.0f} s", flush=True)
+    print(f"{task.worlds} worlds and {len(batch.cost):,} routes ready after {time.time() - started:.0f} s"
+          f"   (waypoints up to {waypoints[0]:g} blocks off, routes bending up to {waypoints[1]:g} from the line)", flush=True)
 
     anchor = None
     if args.anchor_steps:

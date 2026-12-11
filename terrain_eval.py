@@ -27,10 +27,13 @@ parser.add_argument("--episodes", type=int, default=400)
 parser.add_argument("--first-seed", type=int, default=80_000)
 parser.add_argument("--first-world", type=int, default=1_000_000,
                     help="number of the first of the worlds played; training uses the ones from 0")
+parser.add_argument("--sight", type=float, default=None, help="furthest a waypoint is placed (default: as the run was trained)")
+parser.add_argument("--straight", type=float, default=None, help="how far a route may bend from the line to its waypoint (default: as the run was trained)")
 args = parser.parse_args()
 
 torch.set_num_threads(1)
 _, options = run_options.load(args.run)
+run_options.place_waypoints(args.run, args.sight, args.straight)
 policy = PPO.load(f"runs/{args.run}/model", device="cpu")
 envs = [MinecraftEnv(task=args.task, task_kwargs={"first": args.first_world}, **options) for _ in range(32)]
 seeds = iter(range(args.first_seed, args.first_seed + args.episodes))
