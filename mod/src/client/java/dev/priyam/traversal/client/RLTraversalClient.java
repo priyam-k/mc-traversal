@@ -543,19 +543,43 @@ public class RLTraversalClient implements ClientModInitializer {
 			while (addWaypointKey.consumeClick()) {
 				// pick-block within 50 blocks, and only if its actually a block (not a miss)
 				if (client.player != null
+					&& client.level != null
 					&& client.player.pick(50, 1, false) instanceof BlockHitResult b
 					&& b.getType() == HitResult.Type.BLOCK
 				) {
-					if (addWaypoint(b.getBlockPos())) {
-						LOGGER.info("Added waypoint at {}", b.getBlockPos());
+					BlockPos block = b.getBlockPos();
+					BlockState state = client.level.getBlockState(block);
+
+					// if selected block isn't a full block, check up to `maxChecks` blocks below it for a solid target
+					// if we can't find a valid target after `maxChecks` attempts, tell the player and give up
+					int nCheck = 0;
+					final int maxChecks = 5;
+					boolean tooManyTries = false;
+					while (!state.isCollisionShapeFullBlock(client.level, block)) {
+						state = client.level.getBlockState(block.below());
+						block = block.below();
+						nCheck++;
+
+						if (nCheck >= maxChecks) {
+							tooManyTries = true;
+							client.player.sendOverlayMessage(
+									Component.literal("Select a full solid block to set a waypoint!")
+											.withColor(ARGB.color(171, 24, 15))
+							);
+							break;
+						}
+					}
+
+					if (!tooManyTries && addWaypoint(block)) {
+						LOGGER.info("Added waypoint at {}", block);
 						if (client.player != null) {
 							String msg;
 							if (waypointsFromServer) {
-								msg = "Goal set to (%s)".formatted(b.getBlockPos().toShortString());
+								msg = "Goal set to (%s)".formatted(block.toShortString());
  							} else {
 								msg = "Waypoint %d added at (%s)".formatted(
 										waypoints.size(),
-										b.getBlockPos().toShortString()
+										block.toShortString()
 								);
 							}
 							client.player.sendOverlayMessage(Component.literal(msg));
@@ -568,7 +592,10 @@ public class RLTraversalClient implements ClientModInitializer {
 
 			// remove waypoint
 			while (removeWaypointKey.consumeClick()) {
-				if (client.hitResult instanceof BlockHitResult b) {
+				if (client.player != null
+					&& client.player.pick(50, 1, false) instanceof BlockHitResult b
+					&& b.getType() == HitResult.Type.BLOCK
+				) {
 					if (removeWaypoint(b.getBlockPos())) {
 						LOGGER.info("Removed waypoint at {}", b.getBlockPos());
 						if (client.player != null) {

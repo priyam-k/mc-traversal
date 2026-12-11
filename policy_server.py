@@ -25,6 +25,7 @@ saved = json.loads((run / "env.json").read_text()) # env file
 
 env = MinecraftEnv(task=saved["task"], **saved["env"])
 env.reset(seed=0)
+env.resize((32, 8, 32))
 
 model = PPO.load(run / "model", device="cpu")
 
