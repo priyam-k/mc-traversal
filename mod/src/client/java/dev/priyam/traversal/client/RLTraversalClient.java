@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -40,6 +41,8 @@ public class RLTraversalClient implements ClientModInitializer {
 
 	private long tickCount = 0;
 	private PolicyInput policyInput = null;
+	private PolicyHud policyHud;
+
 	private KeyMapping toggleInputKey;
 	private KeyMapping lockPitchKey;
 	private boolean pitchLocked = false;
@@ -464,6 +467,9 @@ public class RLTraversalClient implements ClientModInitializer {
 				)
 		);
 
+		// register HUD
+		this.policyHud = new PolicyHud();
+		HudElementRegistry.addLast(RLTraversal.id("policy_hud"), policyHud);
 
 		// event handler/listeners
 
@@ -479,6 +485,7 @@ public class RLTraversalClient implements ClientModInitializer {
 			// by default, policy input is off
 			if (this.policyInput == null) {
 				this.policyInput = new PolicyInput(client.options, Input.EMPTY, false);
+				this.policyHud.setInput(this.policyInput);
 			}
 
 			// HANDLE KEY PRESSES

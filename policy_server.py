@@ -173,7 +173,7 @@ def serve():
                 extra["status"] = status
                 if status == "going":
                     if hold == 0:
-                        action, _ = model.predict(env._get_obs(), deterministic=True)
+                        action, _ = model.predict(env._get_obs(), deterministic=False)
                         hold = env.action_repeat
                     hold -= 1
                     reply = keys(action)
