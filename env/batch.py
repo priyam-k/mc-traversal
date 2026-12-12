@@ -355,15 +355,21 @@ class BatchTerrain:
     worlds, routes, players   sizes of the two pools, and how many players
     cells    the most places to stand a world may have
     starts   the most starting cells a route may have
-    The rest are MinecraftEnv's and TerrainTask's options of the same names."""
+    The rest are MinecraftEnv's and TerrainTask's options of the same names,
+    but for two costs that only this trainer has (both 0 unless asked for):
+
+    sneak_penalty    taken off the reward for each decision with the crouch key held
+    facing_penalty   taken off for each decision the player ends with its back to its
+                     waypoint; half of it when side-on, none when facing it"""
 
     def __init__(self, worlds, routes, players, size=(40, 48, 40), cells=8192, starts=4096, device="cpu", dtype=torch.float64,
                  action_repeat=2, max_steps=600, turn_bins=FINE_TURN_BINS, gamma=0.995, step_penalty=0.005,
-                 reach=0.8, hard=0.5, seed=0):
+                 reach=0.8, hard=0.5, seed=0, sneak_penalty=0.0, facing_penalty=0.0):
         self.players = p = BatchPlayers(worlds, size, players, device, dtype)
         self.n, self.device, self.dtype = players, p.device, dtype
         self.action_repeat, self.max_steps, self.gamma, self.step_penalty = action_repeat, max_steps, gamma, step_penalty
         self.reach, self.hard = reach, hard
+        self.sneak_penalty, self.facing_penalty = sneak_penalty, facing_penalty
         dev = self.device
         self.cell = torch.full((worlds, *p.shape), -1, dtype=torch.int32, device=dev)     # the number of the cell with its feet there
         self.xyz = torch.zeros((worlds, cells, 3), dtype=dtype, device=dev)               # where each cell is
@@ -486,6 +492,16 @@ class BatchTerrain:
         gap = self.players.pos - self._where(first)
         return self.base - (torch.sqrt((gap * gap).sum(dim=1)) + self.left[self.route, first].to(self.dtype))
 
+    def turned_away(self):
+        """How far each player is turned from its waypoint: 0 facing it, 0.5 side-on, 1 with its back to it
+        (0 too when it is within 0.3 blocks, where the direction means little)."""
+        first, _ = self._points()
+        gap = self._where(first) - self.players.pos
+        far = torch.sqrt(gap[:, 0] * gap[:, 0] + gap[:, 2] * gap[:, 2])
+        yaw = self.players.yaw * (math.pi / 180.0)
+        along = (-torch.sin(yaw) * gap[:, 0] + torch.cos(yaw) * gap[:, 2]) / far.clamp(min=1e-6)
+        return torch.where(far < 0.3, 0.0, (1.0 - along) / 2.0)
+
     def observation(self):
         first, second = self._points()
         return self.players.observation(self._where(first), self._where(second), self.goal)
@@ -557,6 +573,10 @@ class BatchTerrain:
         success, terminated = self.done & ~dead, over
         reward = torch.where(dead, -Task.death_penalty, torch.where(success, Task.success_reward, 0.0)).to(self.dtype) - self.step_penalty
         reward = reward - torch.where(dead, 0, p.hurt) * Task.damage_penalty
+        if self.sneak_penalty:
+            reward = reward - keys[6] * self.sneak_penalty
+        if self.facing_penalty:
+            reward = reward - self.turned_away() * self.facing_penalty
         phi = self.potential()
         reward = torch.where(terminated, reward, reward + (self.gamma * phi - self.phi))
         self.phi = torch.where(terminated, self.phi, phi)

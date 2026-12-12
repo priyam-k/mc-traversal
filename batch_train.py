@@ -53,6 +53,10 @@ parser.add_argument("--anchor-states", type=int, default=100_000)
 parser.add_argument("--anchor-task", default="mixall", help="courses the anchor's states come from, played in the ordinary simulator")
 parser.add_argument("--worlds", type=int, default=256, help="terrain worlds in the pool; 256 is TerrainTask's")
 parser.add_argument("--save-every", type=int, default=0, help="also save the model every this many decisions")
+parser.add_argument("--step-penalty", type=float, default=None, help="cost of each decision (default: the starting run's)")
+parser.add_argument("--sneak-penalty", type=float, default=0.0, help="cost of each decision with the crouch key held")
+parser.add_argument("--facing-penalty", type=float, default=0.0,
+                    help="cost of each decision ended with the back to the waypoint; half of it side-on, none facing it")
 parser.add_argument("--sight", type=float, default=None, help="furthest a waypoint is placed (default: as the starting run, else pathfind.SIGHT)")
 parser.add_argument("--straight", type=float, default=None,
                     help="how far a route may bend from the line to its waypoint (default: as the starting run, else pathfind.STRAIGHT)")
@@ -66,8 +70,11 @@ if __name__ == "__main__":
         "the batched simulator only has the front grid, turned to the player, with lava in its own grid"
     gamma = args.gamma or env_options.get("gamma", 0.99)
     env_options["gamma"] = gamma
+    if args.step_penalty is not None:
+        env_options["step_penalty"] = args.step_penalty
+    costs = {name: value for name, value in (("sneak_penalty", args.sneak_penalty), ("facing_penalty", args.facing_penalty)) if value}
     waypoints = run_options.place_waypoints(args.init, args.sight, args.straight)
-    run_options.save(args.name, "terrain", env_options, init=args.init, waypoints=waypoints)
+    run_options.save(args.name, "terrain", env_options, init=args.init, waypoints=waypoints, reward=costs)
 
     model = PPO.load(f"runs/{args.init}/model", device=args.device)
     model.set_logger(configure(None, []))           # the anchor writes its numbers here; they are printed below
@@ -80,9 +87,10 @@ if __name__ == "__main__":
     task = TerrainTask(worlds=args.worlds)
     batch = BatchTerrain.of(task, range(task.first, task.first + task.worlds), args.players, device=device, seed=args.seed,
                             action_repeat=env_options.get("action_repeat", 4), max_steps=env_options.get("max_steps", 300),
-                            turn_bins=env_options["turn_bins"], gamma=gamma, step_penalty=env_options.get("step_penalty", 0.01))
+                            turn_bins=env_options["turn_bins"], gamma=gamma, step_penalty=env_options.get("step_penalty", 0.01), **costs)
     print(f"{task.worlds} worlds and {len(batch.cost):,} routes ready after {time.time() - started:.0f} s"
           f"   (waypoints up to {waypoints[0]:g} blocks off, routes bending up to {waypoints[1]:g} from the line)", flush=True)
+    print(f"each decision costs {batch.step_penalty:g}; crouching {batch.sneak_penalty:g} more; back to the waypoint {batch.facing_penalty:g} more", flush=True)
 
     anchor = None
     if args.anchor_steps:

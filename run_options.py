@@ -15,9 +15,10 @@ def _path(run):
     return Path("runs") / run / "env.json"
 
 
-def save(run, task, env_options, init=None, waypoints=None):
+def save(run, task, env_options, init=None, waypoints=None, reward=None):
     """init: the run this one started from, if any (kept as a record).
-    waypoints: (sight, straight), if the planner placed the run's terrain waypoints other than its usual way."""
+    waypoints: (sight, straight), if the planner placed the run's terrain waypoints other than its usual way.
+    reward: costs the run trained with that the environment itself does not have (kept as a record)."""
     path = _path(run)
     path.parent.mkdir(parents=True, exist_ok=True)
     saved = {"task": task, "env": env_options}
@@ -25,6 +26,8 @@ def save(run, task, env_options, init=None, waypoints=None):
         saved["init"] = init
     if waypoints:
         saved["waypoints"] = {"sight": waypoints[0], "straight": waypoints[1]}
+    if reward:
+        saved["reward"] = reward
     path.write_text(json.dumps(saved, indent=2) + "\n")
 
 
