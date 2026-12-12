@@ -37,7 +37,7 @@ public class PolicyHud implements HudElement {
         float keyPad = 5;
         float keyGap = 3;
         int keyColor = ARGB.color(150,79, 79, 79);
-        int keyPressedColor = ARGB.color(150,140, 140, 140);
+        int keyPressedColor = ARGB.color(150, 65,161,236);
 
         float gx1 = (float) (W - 10 - boxW + keyPerc*boxW/100);
 
@@ -307,8 +307,16 @@ public class PolicyHud implements HudElement {
         int cx = (int) (graphics.guiWidth() - 10 - ((1-(keyPerc/100))*boxW)/2);
         int cy = graphics.guiHeight() - 10 - boxH/2;
 
-        int offColor = ARGB.color(150, 79, 79, 79);
-        int onColor = ARGB.color(230, 40, 40, 40);
+        int offColor = ARGB.color(120, 79, 79, 79);
+        int[] onColors = {
+                ARGB.color(150,255,255,255),
+                ARGB.color(150,181,213,230),
+                ARGB.color(150,148,204,232),
+                ARGB.color(150,110,193,235),
+                ARGB.color(150,65,161,236),
+                ARGB.color(150,24,131,237)
+        };
+
         int centerR = 3;    // radius of the middle circle
         int ringW = 4;      // each ring + gap after it
         int gapDeg = 3;     // trimmed off each end of wedge for diagonal lines
@@ -329,13 +337,13 @@ public class PolicyHud implements HudElement {
             for (int i = 0; i < BINS.length; i++) {
                 float r0 = centerR + 3 + i * ringW;
                 float r1 = r0 + ringW - 2;
-                int color = i < lit[wedge] ? onColor : offColor;
+                int color = i < lit[wedge] ? (i<=onColors.length ? onColors[i] : onColors[onColors.length-1]) : offColor;
                 drawFilledArc(graphics, cx, cy, r0, r1, mid - 45 + gapDeg, mid + 45 - gapDeg, color);
             }
         }
 
         // innermost ring for 0 movement, always on
-        drawFilledArc(graphics, cx, cy, 0, centerR, 0, 360, onColor);
+        drawFilledArc(graphics, cx, cy, 0, centerR, 0, 360, onColors[0]);
 
     }
 
@@ -344,7 +352,7 @@ public class PolicyHud implements HudElement {
 
         int width = graphics.guiWidth();
         int height = graphics.guiHeight();
-        graphics.fill(width-boxW-10, height-boxH-10, width-10, height-10, -1);
+//        graphics.fill(width-boxW-10, height-boxH-10, width-10, height-10, -1);
         renderKeys(graphics);
         renderMouse(graphics);
     }
