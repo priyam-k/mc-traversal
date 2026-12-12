@@ -485,7 +485,6 @@ public class RLTraversalClient implements ClientModInitializer {
 			// by default, policy input is off
 			if (this.policyInput == null) {
 				this.policyInput = new PolicyInput(client.options, Input.EMPTY, false);
-				this.policyHud.setInput(this.policyInput);
 			}
 
 			// HANDLE KEY PRESSES

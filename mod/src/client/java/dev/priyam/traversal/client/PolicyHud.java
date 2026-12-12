@@ -4,9 +4,9 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Input;
 
 public class PolicyHud implements HudElement {
@@ -16,13 +16,17 @@ public class PolicyHud implements HudElement {
     int boxH = 50;
     double keyPerc = 50; // percentage of box width taken up by keys
 
-    public PolicyInput getInput() {
-        return input;
-    }
+    // policy input bins for mouse hud
+    private static final float[] BINS = {0.1f, 0.3f, 1f, 3f, 10f};
 
-    public void setInput(PolicyInput input) {
-        this.input = input;
-    }
+    // last rot and delta (from prev tick)
+    private float lastYRot = 0;
+    private float lastXRot = 0;
+    private int lastTick = -1;
+    private float dYaw = 0; // + is right
+    private float dPitch = 0; // + is down
+
+
 
     private void renderKeys(GuiGraphicsExtractor graphics) {
         // dimensions autogen by my layout engine
@@ -147,93 +151,191 @@ public class PolicyHud implements HudElement {
     private void drawFilledArcSection(
             GuiGraphicsExtractor graphics, int cx, int cy, float r0, float r1, float t0, float t1, int quad, int color
     ) {
+        int sign = 1;
         switch (quad) {
-            case 1: // -45 to 45 deg, horizontal lines
-                double ext1 = r1*sin(t0);
-                double ext2 = r1*sin(t1);
-                double minY = Math.min(ext1,ext2);
-                double maxY = Math.max(ext1,ext2);
+            case 3: { // 135 to 225: mirror left-right (t -> 180 - t), then draw as quad 1 on the other side
+                float m0 = 180 - t1, m1 = 180 - t0;
+                t0 = m0;
+                t1 = m1;
+                sign = -1;
+            } // fall through
+            case 1: { // -45 to 45, horizontal lines
+                double ext1 = r1 * sin(t0);
+                double ext2 = r1 * sin(t1);
+                double minY = Math.min(ext1, ext2);
+                double maxY = Math.max(ext1, ext2);
                 for (int y = (int) minY; y <= maxY; y++) {
-                    double lboundCircSq = r0*r0 - y*y;
-                    double lboundLLine = y / tan(t0);
-                    double lboundULine = y / tan(t1);
-                    double lbound = Math.max(lboundLLine, lboundULine);
+                    double lbound = Math.max(y / tan(t0), y / tan(t1));
+                    double lboundCircSq = r0 * r0 - y * y;
                     if (lboundCircSq >= 0) {
                         lbound = Math.max(Math.sqrt(lboundCircSq), lbound);
                     }
-
-                    double uboundSq = r1*r1 - y*y;
+                    double uboundSq = r1 * r1 - y * y;
                     if (uboundSq < 0) {
-                        // this isn't supposed to happen, bounds messed up when calling
                         return;
                     }
                     double ubound = Math.sqrt(uboundSq);
-
-                    graphics.horizontalLine(cx + (int)lbound, cx + (int)ubound, cy-y, ARGB.color(0,0,0));
+                    graphics.horizontalLine(cx + sign * (int) lbound, cx + sign * (int) ubound, cy - y, color);
                 }
                 break;
-            case 3: // 135 to 225 deg, horizontal lines
-                //
-                ext1 = r1*sin(t0);
-                ext2 = r1*sin(t1);
-                minY = Math.min(ext1,ext2);
-                maxY = Math.max(ext1,ext2);
-                for (int y = (int) minY; y <= maxY; y++) {
-                    double lboundCircSq = r0*r0 - y*y;
-                    double lboundLLine = -y / tan(t0);
-                    double lboundULine = -y / tan(t1);
-                    double lbound = Math.min(lboundLLine, lboundULine);
+            }
+            case 4: { // 225 to 315: mirror top-bottom (t -> 360 - t), then draw as quad 2 on the other side
+                float m0 = 360 - t1, m1 = 360 - t0;
+                t0 = m0;
+                t1 = m1;
+                sign = -1;
+            } // fall through
+            case 2: { // 45 to 135, vertical lines: quad 1 with x and y swapped (t -> 90 - t)
+                double ext1 = r1 * cos(t0);
+                double ext2 = r1 * cos(t1);
+                double minX = Math.min(ext1, ext2);
+                double maxX = Math.max(ext1, ext2);
+                for (int x = (int) minX; x <= maxX; x++) {
+                    double lbound = Math.max(x / tan(90 - t0), x / tan(90 - t1));
+                    double lboundCircSq = r0 * r0 - x * x;
                     if (lboundCircSq >= 0) {
-                        lbound = Math.min(Math.sqrt(lboundCircSq), lbound);
+                        lbound = Math.max(Math.sqrt(lboundCircSq), lbound);
                     }
-
-                    double uboundSq = r1*r1 - y*y;
+                    double uboundSq = r1 * r1 - x * x;
                     if (uboundSq < 0) {
-                        // this isn't supposed to happen, bounds messed up when calling
                         return;
                     }
                     double ubound = Math.sqrt(uboundSq);
-
-                    graphics.horizontalLine(cx - (int)lbound, cx - (int)ubound, cy-y, color);
+                    int ya = cy - sign * (int) lbound;
+                    int yb = cy - sign * (int) ubound;
+                    graphics.fill(cx + x, Math.min(ya, yb), cx + x + 1, Math.max(ya, yb) + 1, color);
                 }
                 break;
-            case 2: // 45 to 135 deg, vertical lines
-                //
-                break;
-            case 4: // 225 to -45 deg, vertical lines
-                //
-                break;
+            }
         }
     }
 
     /**
      * draw a filled arc, between inner/outer radii and start/end angles
-     * done via lines
+     * angles in degrees, ccw from +x, t1 >= t0
      * @param graphics graphics thing
      * @param cx center x
      * @param cy center y
      * @param r0 inner radius of arc
      * @param r1 outer radius of arc
-     * @param theta0 start angle
-     * @param theta1 end angle
+     * @param t0 start angle
+     * @param t1 end angle
      */
-    private void drawFilledArc(GuiGraphicsExtractor graphics, float cx, float cy, float r0, float r1, float theta0, float theta1) {
-        //
+    private void drawFilledArc(GuiGraphicsExtractor graphics, int cx, int cy, float r0, float r1, float t0, float t1, int color) {
+        int r = (int) Math.ceil(r1);
+        float span = t1 - t0;
+        for (int y = -r; y <= r; y++) {
+            int runStart = 0;
+            boolean inRun = false;
+            // goes one past the right edge, so a run that reaches the edge still gets closed
+            for (int x = -r; x <= r + 1; x++) {
+                boolean inside = false;
+                if (x <= r) {
+                    int ox = x, oy = y;
+                    if (Math.abs(x) >= Math.abs(y)) {
+                        ox += x >= 0 ? 1 : -1;
+                    } else {
+                        oy += y >= 0 ? 1 : -1;
+                    }
+
+                    boolean withinOuter = x * x + y * y <= r1 * r1;
+                    boolean beyondInner = ox * ox + oy * oy > r0 * r0;
+                    if (withinOuter && beyondInner) {
+                        double angle = Math.toDegrees(Math.atan2(oy, ox));
+                        // how far past t0 this pixel is, wrapped into 0..360
+                        double fromStart = ((angle - t0) % 360 + 360) % 360;
+                        inside = fromStart <= span;
+                    }
+                }
+
+                if (inside && !inRun) {
+                    runStart = x;
+                    inRun = true;
+                } else if (!inside && inRun) {
+                    graphics.fill(cx + runStart, cy - y, cx + x, cy - y + 1, color);
+                    inRun = false;
+                }
+            }
+        }
     }
 
+    /**
+     * which ring a turn speed belongs to
+     * @param degPerTick turn speed, either sign
+     * @return 0 for no movement, 1..5 for the bins
+     */
+    private static int ring(float degPerTick) {
+        float size = Math.abs(degPerTick);
+        int ring = 0;
+        for (int i = 0; i < BINS.length; i++) {
+            // partially in a bin still counts for manual mouse movement
+            if (size >= BINS[i] * 0.6f) {
+                ring = i + 1;
+            }
+        }
+        return ring;
+    }
+
+    /**
+     * work out yaw/pitch as degrees per tick, from how far player rotated since last tick
+     * runs every frame, but only updates when game tick has moved on
+     */
+    private void updateMouseDelta(LocalPlayer player) {
+        int ticks = player.tickCount - lastTick;
+        if (lastTick < 0 || ticks < 0) {
+            // init
+            dYaw = 0;
+            dPitch = 0;
+        } else if (ticks > 0) {
+            dYaw = Mth.wrapDegrees(player.getYRot() - lastYRot) / ticks;
+            dPitch = (player.getXRot() - lastXRot) / ticks;
+        } else {
+            return; // same tick as last frame
+        }
+        lastYRot = player.getYRot();
+        lastXRot = player.getXRot();
+        lastTick = player.tickCount;
+    }
+
+
     private void renderMouse(GuiGraphicsExtractor graphics) {
-        float xRot = 0;
-        float yRot = 0;
+
         if (Minecraft.getInstance().player != null) {
-            LocalPlayer player = Minecraft.getInstance().player;
-            xRot = player.getXRot();
-            yRot = player.getYRot();
+            updateMouseDelta(Minecraft.getInstance().player);
         }
 
         int cx = (int) (graphics.guiWidth() - 10 - ((1-(keyPerc/100))*boxW)/2);
         int cy = graphics.guiHeight() - 10 - boxH/2;
-        drawFilledArcSection(graphics,cx,cy,10,20,-45,45,1, ARGB.color(0,0,0));
-        drawFilledArcSection(graphics,cx,cy,10,20,135,215,1, ARGB.color(255,0,0));
+
+        int offColor = ARGB.color(150, 79, 79, 79);
+        int onColor = ARGB.color(230, 40, 40, 40);
+        int centerR = 3;    // radius of the middle circle
+        int ringW = 4;      // each ring + gap after it
+        int gapDeg = 3;     // trimmed off each end of wedge for diagonal lines
+
+        // wedges go right, up, left, down (0, 90, 180, 270 deg). how many rings each one lights
+        int turnRings = ring(dYaw);
+        int lookRings = ring(dPitch);
+        int[] lit = {
+                dYaw > 0 ? turnRings : 0,   // right
+                dPitch < 0 ? lookRings : 0,   // up
+                dYaw < 0 ? turnRings : 0,   // left
+                dPitch > 0 ? lookRings : 0,   // down
+        };
+
+        // 5 outer rings * 4 wedges
+        for (int wedge = 0; wedge < 4; wedge++) {
+            float mid = wedge * 90;
+            for (int i = 0; i < BINS.length; i++) {
+                float r0 = centerR + 3 + i * ringW;
+                float r1 = r0 + ringW - 2;
+                int color = i < lit[wedge] ? onColor : offColor;
+                drawFilledArc(graphics, cx, cy, r0, r1, mid - 45 + gapDeg, mid + 45 - gapDeg, color);
+            }
+        }
+
+        // innermost ring for 0 movement, always on
+        drawFilledArc(graphics, cx, cy, 0, centerR, 0, 360, onColor);
 
     }
 
