@@ -164,11 +164,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		client.options.sprintWindow().set(this.savedSprintWindow);
 
 		LOGGER.info("Disabled policy mode and closed socket!");
-		if (client.player != null) {
-			client.player.sendSystemMessage(
-					Component.literal("Policy mode disabled")
-			);
-		}
+		playerLogChat("Policy mode disabled");
 	}
 
 	private @Nullable String doPolicyExchange(Minecraft client, String message) {
@@ -192,6 +188,7 @@ public class RLTraversalClient implements ClientModInitializer {
 		} catch (SocketTimeoutException e) {
 			// socket (python) too slow
 			LOGGER.error("Policy server replied too slow, disabling: {}", e.getMessage());
+			playerLogChat("Policy server replied too slow, disabling");
 			disablePolicyMode(client);
 			return null;
 		} catch (IOException e) {
@@ -330,6 +327,7 @@ public class RLTraversalClient implements ClientModInitializer {
 					|| waypointStatus.equals("no way on from here")
 					|| waypointStatus.equals("no waypoints")
 			) {
+				playerLogChat("Stopping policy: %s".formatted(waypointStatus));
 				disablePolicyMode(client);
 			}
 
@@ -434,6 +432,32 @@ public class RLTraversalClient implements ClientModInitializer {
 		}
 	}
 
+	public static void playerLogChat(String msg) {
+		Minecraft client = Minecraft.getInstance();
+		if (client.player != null) {
+			client.player.sendSystemMessage(
+					Component.literal(msg)
+			);
+		}
+	}
+
+	public static void playerLogBar(String msg) {
+		Minecraft client = Minecraft.getInstance();
+		if (client.player != null) {
+			client.player.sendOverlayMessage(
+					Component.literal(msg)
+			);
+		}
+	}
+
+	public static void playerLogBar(Component msg) {
+		Minecraft client = Minecraft.getInstance();
+		if (client.player != null) {
+			client.player.sendOverlayMessage(
+					msg
+			);
+		}
+	}
 
 	@Override
 	public void onInitializeClient() {
@@ -497,17 +521,9 @@ public class RLTraversalClient implements ClientModInitializer {
 				} else {
 					// rising edge -- turning on policy
 					if (client.player != null && enablePolicyMode(client)) {
-						if (client.player != null) {
-							client.player.sendSystemMessage(
-									Component.literal("Policy mode enabled!")
-							);
-						}
+						playerLogChat("Policy mode enabled!");
 					} else {
-						if (client.player != null) {
-							client.player.sendSystemMessage(
-									Component.literal("Failed to connect to policy server and enable policy mode")
-							);
-						}
+						playerLogChat("Failed to connect to policy server and enable policy mode");
 					}
 				}
 			}
@@ -524,9 +540,7 @@ public class RLTraversalClient implements ClientModInitializer {
 					// falling edge
 					msg = "Using policy pitch inputs, press `%s` to toggle".formatted(keyName);
 				}
-				if (client.player != null) {
-					client.player.sendOverlayMessage(Component.literal(msg));
-				}
+				playerLogBar(msg);
 			}
 
 			// toggle serverside (planned) waypoints
@@ -543,12 +557,10 @@ public class RLTraversalClient implements ClientModInitializer {
 					goalWaypoint = null;
 				}
 				LOGGER.info("Toggled waypointsFromServer to {}", waypointsFromServer);
-				if (client.player != null) {
-					if (waypointsFromServer) {
-						client.player.sendSystemMessage(Component.literal("Using server-planned waypoints"));
-					} else {
-						client.player.sendSystemMessage(Component.literal("Using client-set waypoints"));
-					}
+				if (waypointsFromServer) {
+					playerLogChat("Using server-planned waypoints");
+				} else {
+					playerLogChat("Using client-set waypoints");
 				}
 			}
 
@@ -557,7 +569,7 @@ public class RLTraversalClient implements ClientModInitializer {
 				// pick-block within 50 blocks, and only if its actually a block (not a miss)
 				if (client.player != null
 					&& client.level != null
-					&& client.player.pick(50, 1, false) instanceof BlockHitResult b
+					&& client.player.pick(100, 1, false) instanceof BlockHitResult b
 					&& b.getType() == HitResult.Type.BLOCK
 				) {
 					BlockPos block = b.getBlockPos();
@@ -575,7 +587,7 @@ public class RLTraversalClient implements ClientModInitializer {
 
 						if (nCheck >= maxChecks) {
 							tooManyTries = true;
-							client.player.sendOverlayMessage(
+							playerLogBar(
 									Component.literal("Select a full solid block to set a waypoint!")
 											.withColor(ARGB.color(171, 24, 15))
 							);
@@ -595,7 +607,7 @@ public class RLTraversalClient implements ClientModInitializer {
 										block.toShortString()
 								);
 							}
-							client.player.sendOverlayMessage(Component.literal(msg));
+							playerLogBar(msg);
 						}
 					} else {
 						LOGGER.info("Failed to add waypoint at {}", b.getBlockPos());
@@ -606,7 +618,7 @@ public class RLTraversalClient implements ClientModInitializer {
 			// remove waypoint
 			while (removeWaypointKey.consumeClick()) {
 				if (client.player != null
-					&& client.player.pick(50, 1, false) instanceof BlockHitResult b
+					&& client.player.pick(100, 1, false) instanceof BlockHitResult b
 					&& b.getType() == HitResult.Type.BLOCK
 				) {
 					if (removeWaypoint(b.getBlockPos())) {
@@ -615,7 +627,7 @@ public class RLTraversalClient implements ClientModInitializer {
 							String msg = "Waypoint removed from (%s)".formatted(
 									b.getBlockPos().toShortString()
 							);
-							client.player.sendOverlayMessage(Component.literal(msg));
+							playerLogBar(msg);
 						}
 					} else {
 						LOGGER.info("Failed to remove waypoint at {}", b.getBlockPos());
@@ -629,9 +641,7 @@ public class RLTraversalClient implements ClientModInitializer {
 					waypoints.removeLast();
 					String msg = "Removed last waypoint (waypoint %d)".formatted(waypoints.size());
 					LOGGER.info(msg);
-					if (client.player != null) {
-						client.player.sendOverlayMessage(Component.literal(msg));
-					}
+					playerLogBar(msg);
 				}
 			}
 
@@ -640,9 +650,7 @@ public class RLTraversalClient implements ClientModInitializer {
 				this.waypoints.clear();
 				this.goalWaypoint = null;
 				LOGGER.info("Cleared all waypoints");
-				if (client.player != null) {
-					client.player.sendOverlayMessage(Component.literal("Cleared all waypoints!"));
-				}
+				playerLogBar("Cleared all waypoints!");
 			}
 
 
@@ -678,10 +686,7 @@ public class RLTraversalClient implements ClientModInitializer {
 					} else {
 						overlayMsg = "Waypoint %d of %d - %s".formatted(waypointReached, waypoints.size(), waypointStatus);
 					}
-					client.player.sendOverlayMessage(
-							Component.literal(overlayMsg)
-					);
-
+					playerLogBar(overlayMsg);
 				}
 
 				// increment tick-count (only if player exists and client not paused)

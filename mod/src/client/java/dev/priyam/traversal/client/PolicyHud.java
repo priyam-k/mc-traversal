@@ -3,6 +3,7 @@ package dev.priyam.traversal.client;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.ARGB;
@@ -30,6 +31,10 @@ public class PolicyHud implements HudElement {
 
     private void renderKeys(GuiGraphicsExtractor graphics) {
         // dimensions autogen by my layout engine
+
+        // label stuff
+        Font font = Minecraft.getInstance().font;
+        int labelColor = ARGB.color(255, 255, 255, 255);
 
         // inputs
         int W = graphics.guiWidth();
@@ -111,6 +116,14 @@ public class PolicyHud implements HudElement {
         fill(graphics, sprint_x0, sprint_y0, sprint_x1, sprint_y1, sprint ? keyPressedColor : keyColor);
         fill(graphics, shift_x0, shift_y0, shift_x1, shift_y1, shift ? keyPressedColor : keyColor);
         fill(graphics, jump_x0, jump_y0, jump_x1, jump_y1, jump ? keyPressedColor : keyColor);
+
+        label(graphics, font, keyW_x0, keyW_y0, keyW_x1, keyW_y1, "W", labelColor);
+        label(graphics, font, keyA_x0, keyA_y0, keyA_x1, keyA_y1, "A", labelColor);
+        label(graphics, font, keyS_x0, keyS_y0, keyS_x1, keyS_y1, "S", labelColor);
+        label(graphics, font, keyD_x0, keyD_y0, keyD_x1, keyD_y1, "D", labelColor);
+        label(graphics, font, sprint_x0, sprint_y0, sprint_x1, sprint_y1, "Sp", labelColor);
+        label(graphics, font, shift_x0, shift_y0, shift_x1, shift_y1, "Sn", labelColor);
+        label(graphics, font, jump_x0, jump_y0, jump_x1, jump_y1, "Jmp", labelColor);
     }
 
     /**
@@ -119,6 +132,15 @@ public class PolicyHud implements HudElement {
      */
     private static void fill(GuiGraphicsExtractor graphics, float x0, float y0, float x1, float y1, int color) {
         graphics.fill(Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), color);
+    }
+
+    /**
+     * draw text centered in a box, same float corners as fill()
+     */
+    private static void label(GuiGraphicsExtractor graphics, Font font, float x0, float y0, float x1, float y1, String text, int color) {
+        int midX = Math.round((x0 + x1) / 2);
+        int topY = Math.round((y0 + y1) / 2 - font.lineHeight / 2f) + 1; // +1: glyphs sit high in their line
+        graphics.centeredText(font, text, midX, topY, color);
     }
 
     /**
