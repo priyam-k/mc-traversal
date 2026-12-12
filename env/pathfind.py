@@ -113,18 +113,29 @@ class Ground:
     xyz[i]     cell i: where the feet are
     into[j]    the moves that end on cell j, as (cell it starts on, cost, place of its kind in KINDS).
                Searches run backwards from a goal, so the moves are kept by where they end.
-    count      how many moves there are of each kind"""
+    count      how many moves there are of each kind
 
-    def __init__(self, blocks):
+    `known` marks the blocks that have been seen, when only part of the world
+    has (Explorer). A block that has not been seen is never stood on, and never
+    counted as room to move through."""
+
+    def __init__(self, blocks, known=None):
         X, Y, Z = blocks.shape
         self.size = (X, Y, Z)
+        inside = (slice(PAD, PAD + X), slice(PAD, PAD + Y), slice(PAD, PAD + Z))
         # The simulator's world has walls at its sides and nothing above or below it
         solid = np.ones((X + 2 * PAD, Y + 2 * PAD, Z + 2 * PAD), dtype=bool)
-        solid[PAD:PAD + X, PAD:PAD + Y, PAD:PAD + Z] = np.isin(blocks, SOLID)
-        solid[PAD:PAD + X, PAD + Y:, PAD:PAD + Z] = False
+        solid[inside] = np.isin(blocks, SOLID)
         solid[PAD:PAD + X, :PAD, PAD:PAD + Z] = False
         stand = np.zeros_like(solid)
-        stand[:, 1:-1] = solid[:, :-2] & ~solid[:, 1:-1] & ~solid[:, 2:]
+        if known is None:
+            solid[PAD:PAD + X, PAD + Y:, PAD:PAD + Z] = False
+            stand[:, 1:-1] = solid[:, :-2] & ~solid[:, 1:-1] & ~solid[:, 2:]
+        else:
+            seen = np.zeros_like(solid)
+            seen[inside] = known
+            solid[inside] |= ~known
+            stand[:, 1:-1] = solid[:, :-2] & seen[:, :-2] & ~solid[:, 1:-1] & ~solid[:, 2:]
         self._sx, self._sy = solid.shape[1] * solid.shape[2], solid.shape[2]
         flat = np.flatnonzero(stand.ravel()).tolist()                      # where each cell is in the padded array
         self._number = {f: i for i, f in enumerate(flat)}
@@ -241,10 +252,8 @@ class Ground:
                         best = (d, cell)
         return None if best is None else best[1]
 
-    def nearest(self, start, point):
-        """Of the cells that can be reached from cell `start`, the one nearest
-        the point (x, y, z). For a goal that is not a cell of this world: too
-        far away to be in the blocks, or in mid-air."""
+    def reach(self, start):
+        """Every cell that can be reached from cell `start`, with the cost of getting there."""
         if not hasattr(self, "_out"):
             self._out = [[] for _ in self.xyz]
             for j, moves in enumerate(self.into):
@@ -259,6 +268,13 @@ class Ground:
                 if d + c < cost.get(j, math.inf):
                     cost[j] = d + c
                     heapq.heappush(heap, (d + c, j))
+        return cost
+
+    def nearest(self, start, point):
+        """Of the cells that can be reached from cell `start`, the one nearest
+        the point (x, y, z). For a goal that is not a cell of this world: too
+        far away to be in the blocks, or in mid-air."""
+        cost = self.reach(start)
         px, py, pz = point
         return min(cost, key=lambda i: (math.dist((self.xyz[i][0] + 0.5, self.xyz[i][1], self.xyz[i][2] + 0.5), (px, py, pz)), cost[i]))
 
@@ -357,3 +373,160 @@ def plan(blocks, feet, goal):
     arrives = math.dist((x + 0.5, y, z + 0.5), goal) < 1.0
     points = [ground.xyz[i] for i in Routes(ground, end).target(start)]
     return [(x + 0.5, float(y), z + 0.5) for x, y, z in points], arrives
+
+
+class Explorer:
+    """Waypoints for a player that is only ever shown the box of blocks around
+    it, as in the game. plan() forgets everything outside the box, so it can
+    walk to a dead end and stop there. An Explorer keeps every block it has been
+    shown and plans on all of them:
+
+      - if the goal can be reached through blocks it has seen, it routes there;
+      - if not, it heads for an edge: a cell it can reach that has blocks around
+        it that have not been seen. Of those it takes the one with the least
+        (cost of getting there + `pull` x straight distance from there to the
+        goal), and keeps to it until it has been seen properly;
+      - a dead end is seen properly once the player gets near it, so it stops
+        being an edge and is not headed for again;
+      - when no edge is left that it can reach, there is no way to the goal
+        through anything it can get to.
+
+    Coordinates are the game's own. One Explorer is for one goal.
+
+    Planning is over the blocks within `radius` of the player, and over
+    everything seen only when that finds neither the goal nor an edge, so the
+    time a plan takes does not grow with how far the player has come."""
+
+    GROW = 32                                   # columns added on each side when the map has to grow
+    AROUND, BELOW, ABOVE = 1, 2, 2              # the blocks about a cell that must be seen for it not to be an edge
+
+    def __init__(self, goal, pull=2.0, radius=24):
+        self.goal, self.pull, self.radius = tuple(goal), pull, radius
+        self.blocks = self.known = self.corner = None
+        self.version = 0                        # goes up whenever what is known changes
+        self.stood = set()                      # cells the player has stood on: never headed for as an edge
+        self.target = None                      # the edge it is heading for, as a cell (x, y, z)
+        self._view = self._routes = None
+        self._wide = False                      # planning over everything seen, not just what is near
+
+    def see(self, box, corner):
+        """Take in a box of blocks. `corner` is where box[0, 0, 0] is in the game."""
+        corner, far = np.array(corner), np.array(corner) + box.shape
+        if self.blocks is None or (corner < self.corner).any() or (far > self.corner + self.blocks.shape).any():
+            self._grow(corner, far)
+        at = tuple(slice(a, a + n) for a, n in zip(corner - self.corner, box.shape))
+        if not self.known[at].all() or (self.blocks[at] != box).any():
+            self.blocks[at], self.known[at] = box, True
+            self.version += 1
+
+    def _grow(self, low, high):
+        margin = np.array((self.GROW, self.GROW // 2, self.GROW))
+        if self.blocks is not None:
+            low, high = np.minimum(low, self.corner), np.maximum(high, self.corner + self.blocks.shape)
+        low, high = low - margin, high + margin
+        blocks, known = np.zeros(high - low, dtype=np.int8), np.zeros(high - low, dtype=bool)
+        if self.blocks is not None:
+            at = tuple(slice(a, a + n) for a, n in zip(self.corner - low, self.blocks.shape))
+            blocks[at], known[at] = self.blocks, self.known
+        self.blocks, self.known, self.corner = blocks, known, low
+        self._view = None
+
+    def _survey(self, feet, radius):
+        """The cells and moves in the blocks within `radius` of the player (all of them if None),
+        and which of the cells are edges."""
+        X, Y, Z = self.blocks.shape
+        x0, x1, z0, z1 = 0, X, 0, Z
+        if radius is not None:
+            px, pz = math.floor(feet[0]) - int(self.corner[0]), math.floor(feet[2]) - int(self.corner[2])
+            x0, x1, z0, z1 = max(px - radius, 0), min(px + radius + 1, X), max(pz - radius, 0), min(pz + radius + 1, Z)
+        known = self.known[x0:x1, :, z0:z1]
+        ground = Ground(self.blocks[x0:x1, :, z0:z1], known)
+        # a block is `near` something unseen if any block within AROUND columns of it, from BELOW under it
+        # to ABOVE over it, has not been seen. Beyond the map nothing has.
+        a = self.AROUND
+        unseen = np.ones((x1 - x0 + 2 * a, Y + self.BELOW + self.ABOVE, z1 - z0 + 2 * a), dtype=bool)
+        xa, xb, za, zb = max(x0 - a, 0), min(x1 + a, X), max(z0 - a, 0), min(z1 + a, Z)
+        unseen[xa - (x0 - a):xb - (x0 - a), self.ABOVE:self.ABOVE + Y, za - (z0 - a):zb - (z0 - a)] = ~self.known[xa:xb, :, za:zb]
+        near = unseen.copy()
+        for d in range(1, 2 * a + 1):
+            near[:-d] |= unseen[d:]
+        unseen = near.copy()
+        for d in range(1, 2 * a + 1):
+            near[:, :, :-d] |= unseen[:, :, d:]
+        unseen = near.copy()
+        for d in range(1, self.BELOW + self.ABOVE + 1):
+            near[:, :-d] |= unseen[:, d:]
+        # near[i, j, k] now covers x0 + i - a .. x0 + i + a and rows j - ABOVE .. j + BELOW of the map
+        edge = [bool(near[x, y - self.BELOW + self.ABOVE, z]) if 0 <= y - self.BELOW + self.ABOVE < near.shape[1] else True
+                for x, y, z in ground.xyz]
+        origin = (int(self.corner[0]) + x0, int(self.corner[1]), int(self.corner[2]) + z0)
+        return {"ground": ground, "edge": edge, "origin": origin, "version": self.version, "radius": radius,
+                "centre": (math.floor(feet[0]), math.floor(feet[2]))}
+
+    def _choose(self, view, feet):
+        """(start, cell to go to, whether that is the goal) in a view; start is None in the air,
+        and the cell is None when there is neither a way to the goal nor an edge to head for."""
+        ground, (ox, oy, oz) = view["ground"], view["origin"]
+        start = ground.under(feet[0] - ox, feet[1] - oy, feet[2] - oz)
+        if start is None:
+            return None, None, False
+        x, y, z = ground.xyz[start]
+        self.stood.add((x + ox, y + oy, z + oz))
+        cost = ground.reach(start)
+        gx, gy, gz = self.goal
+        end = ground.at(math.floor(gx) - ox, round(gy) - oy, math.floor(gz) - oz)
+        if end is not None and end in cost:
+            return start, end, True
+        if self.target is not None:
+            tx, ty, tz = self.target
+            kept = ground.at(tx - ox, ty - oy, tz - oz)
+            if kept is not None and kept != start and kept in cost and view["edge"][kept]:
+                return start, kept, False
+        best = None
+        for i, c in cost.items():
+            if view["edge"][i] and i != start:
+                x, y, z = ground.xyz[i]
+                if (x + ox, y + oy, z + oz) not in self.stood:
+                    score = c + self.pull * math.dist((x + ox + 0.5, y + oy, z + oz + 0.5), self.goal)
+                    if best is None or score < best[0]:
+                        best = (score, i)
+        return start, (None if best is None else best[1]), False
+
+    def plan(self, feet):
+        """Waypoints from where the player's feet are, as plan() gives them, and what they lead to:
+
+            "goal"       the goal itself
+            "exploring"  an edge of what has been seen
+            "stuck"      nothing: no way to the goal and no edge left to try
+            "air"        the player is not standing on anything; keep the last plan
+
+        The list is empty for "stuck" and "air", and when the player stands on the goal's own cell."""
+        if abs(feet[1] - round(feet[1])) > 1e-3:        # not on a level: nothing to plan from, so nothing is worked out
+            return [], "air"
+        view = self._view
+        moved = view is not None and view["radius"] is not None and max(
+            abs(math.floor(feet[0]) - view["centre"][0]), abs(math.floor(feet[2]) - view["centre"][1])) > view["radius"] - 10
+        if view is None or view["version"] != self.version or moved:
+            view = self._view = self._survey(feet, None if self._wide else self.radius)
+            self._routes = None
+        start, end, is_goal = self._choose(view, feet)
+        if start is not None and end is None and view["radius"] is not None:
+            # nothing near: look over everything seen, and keep doing so until what it heads for is near again
+            self._wide = True
+            view = self._view = self._survey(feet, None)
+            self._routes = None
+            start, end, is_goal = self._choose(view, feet)
+        if start is None:
+            return [], "air"
+        if end is None:
+            self.target = None
+            return [], "stuck"
+        ground, (ox, oy, oz) = view["ground"], view["origin"]
+        x, y, z = ground.xyz[end]
+        self.target = None if is_goal else (x + ox, y + oy, z + oz)
+        if self._wide and max(abs(x + ox - math.floor(feet[0])), abs(z + oz - math.floor(feet[2]))) < self.radius - 10:
+            self._wide = False
+        if self._routes is None or self._routes[0] != end:
+            self._routes = (end, Routes(ground, end))
+        points = [ground.xyz[i] for i in self._routes[1].target(start)]
+        return [(x + ox + 0.5, float(y + oy), z + oz + 0.5) for x, y, z in points], "goal" if is_goal else "exploring"
