@@ -117,6 +117,110 @@ public class PolicyHud implements HudElement {
         graphics.fill(Math.round(x0), Math.round(y0), Math.round(x1), Math.round(y1), color);
     }
 
+    /**
+     * @param a angle in degrees
+     * @return sin(a)
+     */
+    private double sin(double a) {
+        return Math.sin(Math.toRadians(a));
+    }
+
+    /**
+     * @param a angle in degrees
+     * @return cos(a)
+     */
+    private double cos(double a) {
+        return Math.cos(Math.toRadians(a));
+    }
+
+    private double tan(double a) {
+        return Math.tan(Math.toRadians(a));
+    }
+
+    /**
+     * internal helper to draw section via vertical/horizontal lines
+     * meant to draw up to 90deg max of the circle, like from -45 to 45 or 45 to 135
+     * @param t0 theta0
+     * @param t1 theta1
+     * @param quad what "quadrant" it's in; 1:{-45,45}, 2:{45,135}, 3:{135,225}, 4:{225,315}
+     */
+    private void drawFilledArcSection(
+            GuiGraphicsExtractor graphics, int cx, int cy, float r0, float r1, float t0, float t1, int quad, int color
+    ) {
+        switch (quad) {
+            case 1: // -45 to 45 deg, horizontal lines
+                double ext1 = r1*sin(t0);
+                double ext2 = r1*sin(t1);
+                double minY = Math.min(ext1,ext2);
+                double maxY = Math.max(ext1,ext2);
+                for (int y = (int) minY; y <= maxY; y++) {
+                    double lboundCircSq = r0*r0 - y*y;
+                    double lboundLLine = y / tan(t0);
+                    double lboundULine = y / tan(t1);
+                    double lbound = Math.max(lboundLLine, lboundULine);
+                    if (lboundCircSq >= 0) {
+                        lbound = Math.max(Math.sqrt(lboundCircSq), lbound);
+                    }
+
+                    double uboundSq = r1*r1 - y*y;
+                    if (uboundSq < 0) {
+                        // this isn't supposed to happen, bounds messed up when calling
+                        return;
+                    }
+                    double ubound = Math.sqrt(uboundSq);
+
+                    graphics.horizontalLine(cx + (int)lbound, cx + (int)ubound, cy-y, ARGB.color(0,0,0));
+                }
+                break;
+            case 3: // 135 to 225 deg, horizontal lines
+                //
+                ext1 = r1*sin(t0);
+                ext2 = r1*sin(t1);
+                minY = Math.min(ext1,ext2);
+                maxY = Math.max(ext1,ext2);
+                for (int y = (int) minY; y <= maxY; y++) {
+                    double lboundCircSq = r0*r0 - y*y;
+                    double lboundLLine = -y / tan(t0);
+                    double lboundULine = -y / tan(t1);
+                    double lbound = Math.min(lboundLLine, lboundULine);
+                    if (lboundCircSq >= 0) {
+                        lbound = Math.min(Math.sqrt(lboundCircSq), lbound);
+                    }
+
+                    double uboundSq = r1*r1 - y*y;
+                    if (uboundSq < 0) {
+                        // this isn't supposed to happen, bounds messed up when calling
+                        return;
+                    }
+                    double ubound = Math.sqrt(uboundSq);
+
+                    graphics.horizontalLine(cx - (int)lbound, cx - (int)ubound, cy-y, color);
+                }
+                break;
+            case 2: // 45 to 135 deg, vertical lines
+                //
+                break;
+            case 4: // 225 to -45 deg, vertical lines
+                //
+                break;
+        }
+    }
+
+    /**
+     * draw a filled arc, between inner/outer radii and start/end angles
+     * done via lines
+     * @param graphics graphics thing
+     * @param cx center x
+     * @param cy center y
+     * @param r0 inner radius of arc
+     * @param r1 outer radius of arc
+     * @param theta0 start angle
+     * @param theta1 end angle
+     */
+    private void drawFilledArc(GuiGraphicsExtractor graphics, float cx, float cy, float r0, float r1, float theta0, float theta1) {
+        //
+    }
+
     private void renderMouse(GuiGraphicsExtractor graphics) {
         float xRot = 0;
         float yRot = 0;
@@ -125,6 +229,12 @@ public class PolicyHud implements HudElement {
             xRot = player.getXRot();
             yRot = player.getYRot();
         }
+
+        int cx = (int) (graphics.guiWidth() - 10 - ((1-(keyPerc/100))*boxW)/2);
+        int cy = graphics.guiHeight() - 10 - boxH/2;
+        drawFilledArcSection(graphics,cx,cy,10,20,-45,45,1, ARGB.color(0,0,0));
+        drawFilledArcSection(graphics,cx,cy,10,20,135,215,1, ARGB.color(255,0,0));
+
     }
 
     @Override
@@ -134,5 +244,6 @@ public class PolicyHud implements HudElement {
         int height = graphics.guiHeight();
         graphics.fill(width-boxW-10, height-boxH-10, width-10, height-10, -1);
         renderKeys(graphics);
+        renderMouse(graphics);
     }
 }
