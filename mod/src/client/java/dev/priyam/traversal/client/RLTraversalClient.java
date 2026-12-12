@@ -62,12 +62,15 @@ public class RLTraversalClient implements ClientModInitializer {
 	private int waypointReached = 0;
 	private String waypointStatus = "";
 	private boolean waypointsFromServer = false;
+	private boolean exploreMode = false;
 	private BlockPos goalWaypoint;
 	private KeyMapping addWaypointKey;
 	private KeyMapping removeWaypointKey;
 	private KeyMapping removeLastWaypointKey;
 	private KeyMapping clearWaypointsKey;
 	private KeyMapping toggleServerWaypoints;
+	private KeyMapping toggleExploreMode;
+
 
 
 	/**
@@ -269,6 +272,9 @@ public class RLTraversalClient implements ClientModInitializer {
 			return;
 		}
 
+		// add explore mode toggle
+		stateMessage.addProperty("explore", exploreMode);
+
 		// add info about server-side vs client-side waypoints
 		stateMessage.addProperty("waypointsFromServer", waypointsFromServer);
 
@@ -433,21 +439,20 @@ public class RLTraversalClient implements ClientModInitializer {
 	}
 
 	public static void playerLogChat(String msg) {
+		playerLogChat(Component.literal(msg));
+	}
+
+	public static void playerLogChat(Component msg) {
 		Minecraft client = Minecraft.getInstance();
 		if (client.player != null) {
 			client.player.sendSystemMessage(
-					Component.literal(msg)
+					msg
 			);
 		}
 	}
 
 	public static void playerLogBar(String msg) {
-		Minecraft client = Minecraft.getInstance();
-		if (client.player != null) {
-			client.player.sendOverlayMessage(
-					Component.literal(msg)
-			);
-		}
+		playerLogBar(Component.literal(msg));
 	}
 
 	public static void playerLogBar(Component msg) {
@@ -484,16 +489,17 @@ public class RLTraversalClient implements ClientModInitializer {
 				new KeyMapping("Clear policy waypoints", InputConstants.KEY_BACKSPACE, waypointKeyCategory)
 		);
 		toggleServerWaypoints = KeyMappingHelper.registerKeyMapping(
-				new KeyMapping(
-						"Toggle between server-planned waypoints and client-set waypoints",
-						InputConstants.KEY_BACKSLASH,
-						waypointKeyCategory
-				)
+				new KeyMapping("Toggle server/client waypoints", InputConstants.KEY_BACKSLASH, waypointKeyCategory)
+		);
+		toggleExploreMode = KeyMappingHelper.registerKeyMapping(
+				new KeyMapping("Toggle planner explore mode", InputConstants.KEY_APOSTROPHE, waypointKeyCategory)
 		);
 
 		// register HUD
 		this.policyHud = new PolicyHud();
 		HudElementRegistry.addLast(RLTraversal.id("policy_hud"), policyHud);
+
+		// TODO add commands for all keybinds as well
 
 		// event handler/listeners
 
@@ -561,6 +567,16 @@ public class RLTraversalClient implements ClientModInitializer {
 					playerLogChat("Using server-planned waypoints");
 				} else {
 					playerLogChat("Using client-set waypoints");
+				}
+			}
+
+			// toggle explore mode
+			while (toggleExploreMode.consumeClick()) {
+				exploreMode = !exploreMode;
+				if (exploreMode) {
+					playerLogChat("Explore mode on");
+				} else {
+					playerLogChat("Explore mode off");
 				}
 			}
 
